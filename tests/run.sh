@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the committed state of this repository into a throwaway home directory and tests it there.
-# Nothing outside that directory is read or written. Needs the network, Go, uv, git and a C compiler.
-# On macOS a password may be asked once, when Delve starts the first Go program.
+# Nothing outside that directory is read or written. Needs the network, Go, Rust with rust-src,
+# uv, git and a C compiler.
+# On macOS a password may be asked once, when Delve or LLDB starts the first program.
 set -uo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -15,15 +16,18 @@ failed=0
 trap 'if [ "$failed" = 0 ]; then rm -rf "$root"; else echo "kept for inspection: $root"; fi' EXIT
 
 mkdir -p "$home" "$root/path" "$root/tmp"
-# Only Go and uv are taken from this machine, next to what the system itself ships.
+# Only Go, uv and the Rust toolchain are taken from this machine, next to what the system itself ships.
 ln -s "$(command -v go)" "$root/path/go"
 uv=$(command -v uv) || { echo "uv is needed for the Python debugging tests" >&2; exit 1; }
 ln -s "$uv" "$root/path/uv"
+# Not the rustup command, which looks for its toolchains in the home directory.
+rust=$(rustc --print sysroot) || { echo "Rust is needed for its tests" >&2; exit 1; }
 
 isolated() {
   env -i HOME="$home" USER=tester TERM=xterm-256color COLORTERM=truecolor LANG=en_US.UTF-8 TMPDIR="$root/tmp" \
     UV_PYTHON_INSTALL_DIR="$root/uv/python" UV_CACHE_DIR="$root/uv/cache" \
-    PATH="$root/path:/usr/bin:/bin:/usr/sbin:/sbin:$data/tools/node/bin" "$@"
+    CARGO_BUILD_JOBS=4 \
+    PATH="$root/path:$rust/bin:/usr/bin:/bin:/usr/sbin:/sbin:$data/tools/node/bin" "$@"
 }
 
 offline() {
@@ -100,6 +104,7 @@ nothing_running() {
 prepare_debug_projects() {
   projects="$root/tmp/projects"
   cp -R "$clone/tests/fixtures-debug" "$projects" &&
+    (cd "$projects/rust" && isolated cargo build --quiet) &&
     (cd "$projects/python" && isolated "$uv" sync --quiet) &&
     (cd "$projects/typescript" && isolated npm ci --no-audit --no-fund && isolated node node_modules/typescript/bin/tsc) &&
     (cd "$projects/javascript" && isolated npm ci --no-audit --no-fund)

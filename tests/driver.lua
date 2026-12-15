@@ -44,7 +44,7 @@ local function type_slowly(text)
   end
 end
 
-local function start(dir, files)
+local function start(dir, files, env)
   local socket = vim.fn.tempname()
   -- Neovim leaves /tmp and /private out of the recent files by default, and the fixtures live there.
   local cmd = { nvp, "--listen", socket, "--cmd", "set shada='100,<50,s10,h" }
@@ -60,7 +60,7 @@ local function start(dir, files)
   local buf = api.nvim_create_buf(false, true)
   api.nvim_win_set_buf(0, buf)
   session = { terminal = buf, dir = vim.fs.normalize(fixtures .. "/" .. dir):gsub("/%.$", "") }
-  session.job = vim.fn.jobstart(cmd, { term = true, width = 150, height = 45, cwd = session.dir })
+  session.job = vim.fn.jobstart(cmd, { term = true, width = 150, height = 45, cwd = session.dir, env = env })
   assert(session.job > 0, "could not start " .. cmd[1])
   session.channel = wait("the editor to listen", function()
     local ok, channel = pcall(vim.fn.sockconnect, "pipe", socket, { rpc = true })

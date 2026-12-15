@@ -101,6 +101,8 @@ for _, path in ipairs({
   "javascript/src/cart.js",
   "go/store/store.go",
   "go/go.mod",
+  "rust/src/store.rs",
+  "rust/Cargo.toml",
   "misc/go.sum",
   "sql/report.sql",
   "python/inventory/stock.py",
@@ -112,6 +114,13 @@ for _, path in ipairs({
   "misc/Dockerfile",
   "misc/page.html",
   "misc/style.css",
+  "misc/Makefile",
+  "misc/orders.proto",
+  "misc/main.tf",
+  "misc/job.hcl",
+  "misc/change.diff",
+  "misc/COMMIT_EDITMSG",
+  "misc/schema.graphql",
 }) do
   check("Highlighting " .. path, function()
     return ("%s, %d captures"):format(captures(open(path)))
@@ -165,6 +174,13 @@ local function npm_version(package)
   end
 end
 
+local tools = require("portable.paths").tools
+local function pinned(name)
+  return function()
+    return vim.fs.basename(assert(vim.uv.fs_realpath(tools .. "/" .. name), name .. " is missing"))
+  end
+end
+
 local ts = npm_version("typescript-language-server")
 navigation("Navigation TypeScript", "ts_ls", "typescript/src/registry.ts", "describeShape", "src/shapes.ts", ts)
 navigation("Navigation JavaScript", "ts_ls", "javascript/src/checkout.js", "computeTotal", "src/cart.js", ts)
@@ -175,6 +191,25 @@ else
   navigation("Navigation Go", "gopls", "go/main.go", "OpenDefault", "store/store.go", function()
     return expect(run(require("portable.paths").gopls, "version"):match("gopls v(%S+)"), gopls_version)
   end)
+end
+
+-- Why Rust cannot be tested here, if it cannot.
+local no_rust = vim.uv.fs_stat(data .. "/without-rust") and "installed with --without-rust"
+for _, tool in ipairs({ "cargo", "rustc" }) do
+  if not no_rust and vim.fn.executable(tool) == 0 then
+    no_rust = ("needs '%s' in PATH (https://rustup.rs)"):format(tool)
+  end
+end
+if no_rust then
+  report("SKIP", "Navigation Rust", no_rust)
+else
+  navigation("Navigation Rust", "rust_analyzer", "rust/src/main.rs", "open_default", "src/store.rs", function()
+    return (pinned("rust-analyzer")():gsub("^rust%-analyzer%-", ""))
+  end)
+  local library = vim.env.RUST_SRC_PATH or run("rustc", "--print", "sysroot") .. "/lib/rustlib/src/rust/library"
+  if not vim.uv.fs_stat(library) then
+    report("SKIP", "Navigation Rust standard library", "needs its sources ('rustup component add rust-src' gets them)")
+  end
 end
 
 -- Starts a program under the debugger, stops at a line, and lets it go again.
@@ -212,13 +247,6 @@ end
 -- nvim-dap announces every start and end.
 vim.notify = function() end
 
-local tools = require("portable.paths").tools
-local function pinned(name)
-  return function()
-    return vim.fs.basename(assert(vim.uv.fs_realpath(tools .. "/" .. name), name .. " is missing"))
-  end
-end
-
 debugging("TypeScript", "typescript/src/index.ts", "registry.register", pinned("js-debug"))
 debugging("JavaScript", "javascript/src/index.js", "cart.add", pinned("js-debug"))
 
@@ -250,6 +278,12 @@ else
   debugging("Go", "go/main.go", "fmt.Println", function()
     return "delve " .. expect(run(require("portable.paths").delve, "version"):match("Version: (%S+)"), delve_version)
   end)
+end
+
+if no_rust then
+  report("SKIP", "Debugging Rust", no_rust)
+else
+  debugging("Rust", "rust/src/main.rs", "println!", pinned("codelldb"))
 end
 
 for _, client in ipairs(vim.lsp.get_clients()) do

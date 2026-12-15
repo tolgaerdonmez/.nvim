@@ -16,6 +16,7 @@ LAUNCHER_MARK="# nvim-portable launcher"
 
 ASSUME_YES=0
 WITHOUT_GO=0
+WITHOUT_RUST=0
 
 usage() {
   cat <<EOF
@@ -28,6 +29,7 @@ Usage: ./install.sh [command] [options]
 
   -y, --yes        Do not ask for confirmation
   --without-go     Skip the Go language server and debugger
+  --without-rust   Skip the Rust language server and debugger
 EOF
 }
 
@@ -63,8 +65,8 @@ OS=$(uname -s)
 
 # --- prerequisites -----------------------------------------------------------
 
-# Homebrew and Go may be installed without the shell profile knowing about them yet.
-PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin"
+# Homebrew, Go and Rust may be installed without the shell profile knowing about them yet.
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:${CARGO_HOME:-$HOME/.cargo}/bin"
 
 # Go 1.21 and later can fetch the newer toolchain used to compile gopls by itself.
 have_go() {
@@ -82,13 +84,13 @@ have_build_tools() {
 
 linux_hint() {
   if command -v apt-get >/dev/null; then
-    say "  sudo apt-get install -y git curl tar build-essential golang-go"
+    say "  sudo apt-get install -y git curl tar unzip build-essential golang-go"
   elif command -v dnf >/dev/null; then
-    say "  sudo dnf install -y git curl tar gcc make golang"
+    say "  sudo dnf install -y git curl tar unzip gcc make golang"
   elif command -v pacman >/dev/null; then
-    say "  sudo pacman -S --needed git curl tar base-devel go"
+    say "  sudo pacman -S --needed git curl tar unzip base-devel go"
   else
-    say "  git, curl, tar, make, a C compiler and Go, from your package manager"
+    say "  git, curl, tar, unzip, make, a C compiler and Go, from your package manager"
   fi
 }
 
@@ -97,6 +99,9 @@ check_prerequisites() {
   for tool in curl tar gzip; do
     command -v "$tool" >/dev/null || die "$tool is missing; install it first"
   done
+  # The Rust debugger is only published as a zip file.
+  [ "$WITHOUT_RUST" = 1 ] || command -v unzip >/dev/null ||
+    die "unzip is missing; install it first, or skip Rust support with ./install.sh --without-rust"
 
   if ! have_build_tools; then
     say "Missing: git, make or a C compiler (needed to download plugins and compile the syntax parsers)."
@@ -158,6 +163,22 @@ install_archive() {
   ln -sfn "$1-$2" "$TOOLS/$1"
 }
 
+# install_binary NAME VERSION URL SHA256: the same for a single compressed program.
+install_binary() {
+  local dir="$TOOLS/$1-$2"
+  if [ ! -x "$dir/$1" ]; then
+    say "$1 $2"
+    fetch "$3" "$4" "$WORK/$1.gz"
+    mkdir -p "$dir"
+    gzip -dc "$WORK/$1.gz" >"$WORK/$1"
+    chmod +x "$WORK/$1"
+    mv "$WORK/$1" "$dir/$1"
+  else
+    say "$1 $2 (already installed)"
+  fi
+  ln -sfn "$1-$2" "$TOOLS/$1"
+}
+
 install_tools() {
   step "Tools"
   install_archive nvim "$NVIM_VERSION" \
@@ -168,20 +189,9 @@ install_tools() {
     "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-$NODE_OS.tar.gz" "${NODE_SHA[$P]}"
   mkdir -p "$TOOLS/bin"
   ln -sfn ../ripgrep/rg "$TOOLS/bin/rg"
-
-  local dir="$TOOLS/tree-sitter-$TREE_SITTER_VERSION"
-  if [ ! -x "$dir/tree-sitter" ]; then
-    say "tree-sitter $TREE_SITTER_VERSION"
-    fetch "https://github.com/tree-sitter/tree-sitter/releases/download/v$TREE_SITTER_VERSION/tree-sitter-$TS_OS.gz" \
-      "${TREE_SITTER_SHA[$P]}" "$WORK/tree-sitter.gz"
-    mkdir -p "$dir"
-    gzip -dc "$WORK/tree-sitter.gz" >"$WORK/tree-sitter"
-    chmod +x "$WORK/tree-sitter"
-    mv "$WORK/tree-sitter" "$dir/tree-sitter"
-  else
-    say "tree-sitter $TREE_SITTER_VERSION (already installed)"
-  fi
-  ln -sfn "tree-sitter-$TREE_SITTER_VERSION" "$TOOLS/tree-sitter"
+  install_binary tree-sitter "$TREE_SITTER_VERSION" \
+    "https://github.com/tree-sitter/tree-sitter/releases/download/v$TREE_SITTER_VERSION/tree-sitter-$TS_OS.gz" \
+    "${TREE_SITTER_SHA[$P]}"
 }
 
 install_servers() {
@@ -206,14 +216,32 @@ install_servers() {
   if [ "$WITHOUT_GO" = 1 ]; then
     say "Go skipped (--without-go)"
     touch "$DATA/without-go"
-    return
+  else
+    rm -f "$DATA/without-go"
+    install_go_tool gopls "$GOPLS_VERSION" golang.org/x/tools/gopls
+    install_go_tool delve "$DELVE_VERSION" github.com/go-delve/delve/cmd/dlv
+    remember go
   fi
-  rm -f "$DATA/without-go"
-  install_go_tool gopls "$GOPLS_VERSION" golang.org/x/tools/gopls
-  install_go_tool delve "$DELVE_VERSION" github.com/go-delve/delve/cmd/dlv
-  # Both run `go`. Remember where it is, for terminals whose PATH does not include it.
+
+  if [ "$WITHOUT_RUST" = 1 ]; then
+    say "Rust skipped (--without-rust)"
+    touch "$DATA/without-rust"
+  else
+    rm -f "$DATA/without-rust"
+    install_binary rust-analyzer "$RUST_ANALYZER_VERSION" \
+      "https://github.com/rust-lang/rust-analyzer/releases/download/$RUST_ANALYZER_VERSION/rust-analyzer-${RG_OS/musl/gnu}.gz" \
+      "${RUST_ANALYZER_SHA[$P]}"
+    remember cargo rustc
+  fi
+}
+
+# Language servers and debuggers run these. For terminals whose PATH does not include them.
+remember() {
+  local tool
   mkdir -p "$TOOLS/fallback"
-  ln -sfn "$(command -v go)" "$TOOLS/fallback/go"
+  for tool in "$@"; do
+    if command -v "$tool" >/dev/null; then ln -sfn "$(command -v "$tool")" "$TOOLS/fallback/$tool"; fi
+  done
 }
 
 # install_go_tool NAME VERSION PACKAGE
@@ -242,13 +270,39 @@ install_debuggers() {
     "https://github.com/microsoft/vscode-js-debug/releases/download/v$JS_DEBUG_VERSION/js-debug-dap-v$JS_DEBUG_VERSION.tar.gz" \
     "$JS_DEBUG_SHA"
   install_archive debugpy "$DEBUGPY_VERSION" "$DEBUGPY_URL" "$DEBUGPY_SHA"
+
+  [ "$WITHOUT_RUST" = 0 ] || return 0
+  local dir="$TOOLS/codelldb-$CODELLDB_VERSION"
+  if [ ! -d "$dir" ]; then
+    say "codelldb $CODELLDB_VERSION"
+    fetch "https://github.com/vadimcn/codelldb/releases/download/v$CODELLDB_VERSION/codelldb-$NODE_OS.vsix" \
+      "${CODELLDB_SHA[$P]}" "$WORK/codelldb.zip"
+    unzip -q "$WORK/codelldb.zip" -d "$WORK/codelldb"
+    mv "$WORK/codelldb/extension" "$dir"
+  else
+    say "codelldb $CODELLDB_VERSION (already installed)"
+  fi
+  ln -sfn "codelldb-$CODELLDB_VERSION" "$TOOLS/codelldb"
 }
 
-# Delve controls another process, which macOS only allows developers to do.
-go_debug_hint() {
-  [ "$OS" = Darwin ] && [ ! -e "$DATA/without-go" ] || return 0
+# Rust support is installed either way, because the toolchain can follow at any time.
+rust_hint() {
+  [ ! -e "$DATA/without-rust" ] || return 0
+  local sysroot
+  if ! command -v cargo >/dev/null || ! sysroot=$(rustc --print sysroot 2>/dev/null); then
+    say "Rust projects need cargo and rustc, which are not in PATH. Get them from https://rustup.rs, then run:"
+    say "  rustup component add rust-src"
+  elif [ ! -d "${RUST_SRC_PATH:-$sysroot/lib/rustlib/src/rust/library}" ]; then
+    say "The Rust toolchain has no rust-src, which navigation needs for the standard library:"
+    say "  rustup component add rust-src"
+  fi
+}
+
+# Delve and LLDB control another process, which macOS only allows developers to do.
+debug_hint() {
+  [ "$OS" = Darwin ] && { [ ! -e "$DATA/without-go" ] || [ ! -e "$DATA/without-rust" ]; } || return 0
   DevToolsSecurity -status 2>/dev/null | grep -q enabled && return 0
-  say "Go debugging: macOS asks for your password the first time Delve starts, because Developer Mode is off."
+  say "Go and Rust debugging: macOS asks for your password the first time, because Developer Mode is off."
   say "  To avoid that, run this yourself (needs an administrator): sudo DevToolsSecurity -enable"
   if ! dseditgroup -o checkmember -m "$(id -un)" _developer >/dev/null 2>&1; then
     say "  Your account is not in the developer group either: sudo dseditgroup -o edit -a \"$(id -un)\" -t user _developer"
@@ -297,7 +351,7 @@ do_install() {
   say "This installs nvim-portable:"
   say "  $DATA"
   say "      Neovim $NVIM_VERSION, ripgrep $RG_VERSION, Node $NODE_VERSION, tree-sitter $TREE_SITTER_VERSION,"
-  say "      language servers, debuggers, plugins and syntax parsers (private copies, about 500 MB)"
+  say "      language servers, debuggers, plugins and syntax parsers (private copies, about 700 MB)"
   say "  $CONFIG -> $ROOT"
   say "  $LAUNCHER"
   say "An existing Neovim and its configuration are not touched."
@@ -333,7 +387,8 @@ EOF
       ;;
   esac
   say "Verify it with: ./install.sh check"
-  go_debug_hint
+  debug_hint
+  rust_hint
   if ! command -v uv >/dev/null; then
     say "Python debugging uses the project's .venv, which uv creates. uv is not installed (brew install uv)."
   fi
@@ -348,7 +403,7 @@ do_check() {
   cp -R "$ROOT/tests/fixtures" "$WORK/fixtures"
   NVIM_PORTABLE_CHECK="$WORK/fixtures" NVIM_PORTABLE_VERSIONS="$NVIM_VERSION $RG_VERSION $NODE_VERSION $GOPLS_VERSION $DELVE_VERSION" \
     "$LAUNCHER" --headless -c "luafile $ROOT/scripts/check.lua" </dev/null || failed=1
-  go_debug_hint
+  debug_hint
   return "$failed"
 }
 
@@ -391,6 +446,7 @@ while [ $# -gt 0 ]; do
       ;;
     -y | --yes) ASSUME_YES=1 ;;
     --without-go) WITHOUT_GO=1 ;;
+    --without-rust) WITHOUT_RUST=1 ;;
     -h | --help)
       usage
       exit 0

@@ -9,6 +9,8 @@ return {
   servers = tools .. "/servers/node_modules",
   gopls = tools .. "/gopls/gopls",
   delve = tools .. "/delve/dlv",
+  rust_analyzer = tools .. "/rust-analyzer/rust-analyzer",
+  codelldb = tools .. "/codelldb/adapter/codelldb",
   debugpy = tools .. "/debugpy/src/debugpy",
   js_debug = tools .. "/js-debug/src/dapDebugServer.js",
 }

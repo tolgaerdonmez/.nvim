@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "API",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--bin=api"]
+      },
+      "args": ["--port", "8000"],
+      "env": {
+        "CURRENCY": "USD"
+      },
+      "envFile": "${workspaceFolder}/api.vars"
+    }
+  ]
+}

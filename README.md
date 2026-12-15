@@ -1,8 +1,10 @@
 # .nvim
 
 A small, pinned Neovim setup for reading, navigating and debugging code: fuzzy search, symbols,
-definitions, references and a debugger for TypeScript, JavaScript, Go and Python, plus syntax
-highlighting for those and SQL, JSON, YAML, Bash, Markdown, Lua, Dockerfile, HTML and CSS.
+definitions, references and a debugger for TypeScript, JavaScript, Go, Rust and Python, plus syntax
+highlighting for those and SQL, JSON, YAML, TOML, Bash, Markdown, Lua, Dockerfile, HTML, CSS, Make,
+Protocol Buffers, GraphQL, HCL/Terraform, diffs and commit messages. SQL is also highlighted in
+`` sql`...` `` strings of TypeScript and JavaScript.
 
 It lives next to an existing Neovim setup and never touches it.
 
@@ -24,9 +26,12 @@ What has to be on the machine:
   offers to open their installer.
 - **Go 1.21 or newer**, for Go projects only. On macOS the installer offers `brew install go`.
   `--without-go` skips Go support.
+- **A Rust toolchain with its sources**, for Rust projects only: `cargo` and `rustc` in `PATH`, for
+  example from [rustup](https://rustup.rs), and then `rustup component add rust-src`. It can also follow
+  later. `--without-rust` skips Rust support. On Linux the installer needs `unzip` for it.
 - **[uv](https://docs.astral.sh/uv/)**, for debugging Python projects only.
 
-**On macOS, turn on Developer Mode** if you debug Go. Without it, macOS asks for your password when the
+**On macOS, turn on Developer Mode** if you debug Go or Rust. Without it, macOS asks for your password when the
 debugger takes control of a program: the first time, and again some hours later. An administrator turns
 it on once:
 
@@ -41,8 +46,9 @@ DevToolsSecurity -status
 ```
 
 Everything else is downloaded as a private, pinned copy into `~/.local/share/nvim-portable`
-(about 500 MB), including Neovim itself. After that, nothing is downloaded or updated at startup,
-and it works without a network.
+(about 700 MB, of which Rust is 180 MB), including Neovim itself. After that, nothing is downloaded or
+updated at startup, and it works without a network. The exception is a Rust project: opening it makes
+Cargo fetch the crates it depends on and run their build scripts, as in any editor with rust-analyzer.
 
 macOS on Apple silicon is tested. Intel Macs and Linux (glibc) use the same script but are untested.
 
@@ -94,7 +100,8 @@ In a search window: `<C-j>` / `<C-k>` move, `<CR>` opens, `<C-v>` opens in a spl
 `<C-q>` sends the marked entries (or all of them) to a list that stays open, `<C-c>` closes.
 
 `<leader>fS` needs a file of that language to be open. The status line shows the language server
-with a spinner while it is still loading, and a tick once it is ready.
+with a spinner while it is still loading, and a tick once it is ready. A large Rust project can take a
+while the first time; `gD` and the like wait for it.
 
 Text search takes regular expressions, so a literal `(` is typed as `\(`.
 
@@ -107,7 +114,7 @@ The keys are the same in every language.
 | Key | What it does |
 | --- | --- |
 | `<leader>db` / `<leader>dB` | Breakpoint / breakpoint with a condition |
-| `<leader>dr` | Debug this file (Go: this package main) |
+| `<leader>dr` | Debug this file (Go: this package main, Rust: this binary) |
 | `<leader>dpr` | Debug the test under the cursor |
 | `<leader>dA` | Attach to a running program |
 | `<leader>da` | Choose an entry of `.vscode/launch.json` |
@@ -127,11 +134,15 @@ waits half a second; `<leader>dd` does the same at once.
 | --- | --- | --- | --- |
 | Python | the nearest `.venv`, as made by `uv sync` | pytest | a port |
 | Go | Delve | `go test`, including `t.Run` | a process or a port |
+| Rust | `cargo build` and CodeLLDB; asks when several binaries are possible | `#[test]`, `#[tokio::test]` and the like | a process |
 | TypeScript | tsx, or the compiled file through its source map (`<leader>dc`) | vitest, jest | a process or a port |
 | JavaScript | node | vitest, jest | a process or a port |
 
 Nothing is added to the project. Python needs 3.10 or newer. `preLaunchTask` in `launch.json` is
-ignored. For Go on macOS, see Developer Mode under [Install](#install).
+ignored. For Go and Rust on macOS, see Developer Mode under [Install](#install).
+
+When a Rust build fails, its errors open in a window; `q` closes it. A panic stops at the line that
+caused it.
 
 ## Debug a running server
 
@@ -169,6 +180,12 @@ A Python server that was started without this cannot be attached to.
 
 ```sh
 go build -gcflags='all=-N -l' -o /tmp/api ./api && /tmp/api --port 8000
+```
+
+**Rust**. Attach to the process. A normal build is right, a `--release` build is not:
+
+```sh
+cargo build --bin api && ./target/debug/api --port 8000
 ```
 
 **TypeScript**, with tsx installed in the project. Attach to port 9229:
@@ -214,6 +231,15 @@ arguments, environment variables and an env file. `<leader>dR` starts it again a
       "envFile": "${workspaceFolder}/api.vars"
     },
     {
+      "name": "Rust API",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": { "args": ["build", "--bin=api"] },
+      "args": ["--port", "8000"],
+      "env": { "CURRENCY": "USD" },
+      "envFile": "${workspaceFolder}/api.vars"
+    },
+    {
       "name": "TypeScript API",
       "type": "node",
       "request": "launch",
@@ -237,17 +263,23 @@ arguments, environment variables and an env file. `<leader>dR` starts it again a
 ```
 
 `envFile` can have any name. It holds lines like `PRICE=12`; `env` wins when both set the same variable.
-`${workspaceFolder}` is the directory that contains `.vscode`.
+`${workspaceFolder}` is the directory that contains `.vscode`. For Rust, `cargo` says how to build the
+program; `"program"` with a path starts one that is already built.
 
 ### Traps
 
 - **Reload modes.** `uvicorn --reload` works, and the debugger follows every reload. With
   `tsx watch --inspect` and `node --watch --inspect` a reload ends the session: attach again with
   `<leader>dA`. Started from `launch.json`, all three keep working across reloads: add
-  `--reload` to `args`, `"runtimeArgs": ["watch"]` for tsx or `"runtimeArgs": ["--watch"]` for node. Go has no reload mode
-  of its own; after a rebuild it is a new process, so attach again.
+  `--reload` to `args`, `"runtimeArgs": ["watch"]` for tsx or `"runtimeArgs": ["--watch"]` for node. Go
+  and Rust have no reload mode of their own; after a rebuild it is a new process, so attach again.
 - **`go run`.** Its programs carry no debug information. Attaching works, but the breakpoint stays `x` and
   never stops. Use one of the Go commands above.
+- **`cargo run --release`.** The same: a release build carries no debug information, so the breakpoint stays `x`.
+- **Rust lines that stop twice.** A line with a macro such as `assert_eq!` or `println!` consists of
+  several steps, and a breakpoint can stop at more than one of them. Press `<leader>dc` again.
+- **Rust `.await`.** `<leader>dsi` needs a few presses to get into an `async` function. A breakpoint in it is
+  quicker.
 - **Timeouts.** A client or proxy that waits 30 seconds gives up while you are still reading. The server
   is fine: `<leader>dc` lets it finish, and the next request works. Raise the timeout where you can, for
   example `curl --max-time 600`.
@@ -257,8 +289,10 @@ arguments, environment variables and an env file. `<leader>dR` starts it again a
   are in. In Python a step can end up in the other request. In Go, one that arrives at the same moment
   can pass without a stop of its own.
 - **Only one specific request.** Use `<leader>dB` and a condition in the language of the program:
-  `order.item == "lamp"` in Python, `body.Item == "lamp"` in Go, `order.item === "lamp"` in TypeScript and
-  JavaScript. All other requests pass.
+  `order.item == "lamp"` in Python and Rust, `body.Item == "lamp"` in Go, `order.item === "lamp"` in
+  TypeScript and JavaScript. All other requests pass. In Rust, conditions and values cannot call methods,
+  and a condition on a name that starts with `not` needs `/nat` in front, as in `/nat notes == 2`;
+  without it, every request stops.
 
 ## Icons and colours
 
@@ -274,7 +308,7 @@ A macOS Terminal.app too old for 24-bit colour gets a simpler built-in colour sc
 
 | What | Where |
 | --- | --- |
-| Neovim, ripgrep, Node, tree-sitter, js-debug, debugpy | `scripts/versions.sh`, downloads verified by SHA-256 |
+| Neovim, ripgrep, Node, tree-sitter, js-debug, debugpy, rust-analyzer, CodeLLDB | `scripts/versions.sh`, downloads verified by SHA-256 |
 | gopls, Delve and the Go that compiles them | `scripts/versions.sh`, verified by Go's checksum database |
 | Plugins | `lazy-lock.json` |
 | Syntax parsers | fixed by the nvim-treesitter commit in `lazy-lock.json` |
