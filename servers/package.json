@@ -1,0 +1,10 @@
+{
+  "name": "nvim-portable-servers",
+  "private": true,
+  "description": "Language servers, pinned by package-lock.json",
+  "dependencies": {
+    "pyright": "1.1.414",
+    "typescript": "6.0.3",
+    "typescript-language-server": "6.0.2"
+  }
+}
