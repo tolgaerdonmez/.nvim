@@ -5,9 +5,12 @@
 set -uo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-root=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/nvp-test.XXXXXX")" && pwd -P)
+# In /tmp, because js-debug puts sockets in the temporary directory and their paths must stay below 104 characters.
+root=$(cd "$(mktemp -d /tmp/nvp-test.XXXXXX)" && pwd -P)
 home="$root/home"
 data="$home/.local/share/nvim-portable"
+# Where the README puts it. Search tools treat hidden directories differently.
+clone="$home/.nvim"
 failed=0
 trap 'if [ "$failed" = 0 ]; then rm -rf "$root"; else echo "kept for inspection: $root"; fi' EXIT
 
@@ -61,13 +64,13 @@ pins_honoured() {
       return 1
     fi
     count=$((count + 1))
-  done < <(sed -n 's/^  "\([^"]*\)".*"commit": "\([0-9a-f]*\)".*/\1 \2/p' "$root/clone/lazy-lock.json")
+  done < <(sed -n 's/^  "\([^"]*\)".*"commit": "\([0-9a-f]*\)".*/\1 \2/p' "$clone/lazy-lock.json")
   [ "$count" -gt 15 ] && [ "$count" = "$(find "$data/lazy" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" ]
 }
 
 clone_clean() {
   local changes
-  changes=$(git -C "$root/clone" status --porcelain) && [ -z "$changes" ] || {
+  changes=$(git -C "$clone" status --porcelain) && [ -z "$changes" ] || {
     echo "$changes"
     return 1
   }
@@ -96,21 +99,24 @@ nothing_running() {
 # The projects to debug, as a person would have them: installed, with the server's language tools.
 prepare_debug_projects() {
   projects="$root/tmp/projects"
-  cp -R "$root/clone/tests/fixtures-debug" "$projects" &&
+  cp -R "$clone/tests/fixtures-debug" "$projects" &&
     (cd "$projects/python" && isolated "$uv" sync --quiet) &&
     (cd "$projects/typescript" && isolated npm ci --no-audit --no-fund && isolated node node_modules/typescript/bin/tsc) &&
     (cd "$projects/javascript" && isolated npm ci --no-audit --no-fund)
 }
 
 debugging() {
-  isolated env NVIM_LOG_FILE="$root/nvim.log" "$data/tools/nvim/bin/nvim" -l "$root/clone/tests/debug_spec.lua" \
+  isolated env NVIM_LOG_FILE="$root/nvim.log" "$data/tools/nvim/bin/nvim" -l "$clone/tests/debug_spec.lua" \
     "$home/.local/bin/nvp" "$root/tmp/projects" "$@"
 }
 
+# The first time in a hidden directory, like the clone itself.
 behaviour() {
-  local copy="$root/tmp/fixtures-${1:-online}"
-  cp -R "$root/clone/tests/fixtures" "$copy"
-  isolated env NVIM_LOG_FILE="$root/nvim.log" "$data/tools/nvim/bin/nvim" -l "$root/clone/tests/spec.lua" "$home/.local/bin/nvp" "$copy" "$@"
+  local copy="$root/tmp/.hidden/fixtures"
+  if [ $# -gt 0 ]; then copy="$root/tmp/fixtures-$1"; fi
+  mkdir -p "$(dirname "$copy")"
+  cp -R "$clone/tests/fixtures" "$copy"
+  isolated env NVIM_LOG_FILE="$root/nvim.log" "$data/tools/nvim/bin/nvim" -l "$clone/tests/spec.lua" "$home/.local/bin/nvp" "$copy" "$@"
 }
 
 # An existing setup that must neither be loaded nor changed.
@@ -119,9 +125,9 @@ echo 'error("the existing Neovim configuration was loaded")' >"$home/.config/nvi
 echo "existing data" >"$home/.local/share/nvim/keep"
 existing_files >"$root/before"
 
-install="$root/clone/install.sh"
+install="$clone/install.sh"
 echo "# $(git -C "$repo" log -1 --format='%h %s')"
-step "fresh clone" git clone -q "file://$repo" "$root/clone"
+step "fresh clone" git clone -q "file://$repo" "$clone"
 step "install" isolated "$install" --yes
 step "plugins are at exactly the locked commits" pins_honoured
 step "the clone has no local changes" clone_clean

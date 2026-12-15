@@ -9,5 +9,15 @@
       "program": "${workspaceFolder}/dist/app.js",
       "outFiles": ["${workspaceFolder}/dist/**/*.js"],
     },
+    {
+      "name": "API",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "tsx",
+      "program": "${workspaceFolder}/src/api/server.ts",
+      "args": ["--port", "8000"],
+      "env": { "CURRENCY": "USD" },
+      "envFile": "${workspaceFolder}/api.vars",
+    },
   ],
 }

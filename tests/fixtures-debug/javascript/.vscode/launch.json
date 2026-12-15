@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "API",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/api/server.js",
+      "args": ["--port", "8000"],
+      "env": {
+        "CURRENCY": "USD"
+      },
+      "envFile": "${workspaceFolder}/api.vars"
+    }
+  ]
+}

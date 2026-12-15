@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "API",
+      "type": "go",
+      "request": "launch",
+      "program": "${workspaceFolder}/api",
+      "cwd": "${workspaceFolder}",
+      "args": ["--port", "8000"],
+      "env": {
+        "CURRENCY": "USD"
+      },
+      "envFile": "${workspaceFolder}/api.vars"
+    }
+  ]
+}

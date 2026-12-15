@@ -176,6 +176,58 @@ local function listening(port)
   end)
 end
 
+-- Sends an order to a server of the fixtures, as another program would.
+local function order(http, item, quantity)
+  local url = "http://127.0.0.1:" .. http .. "/orders"
+  local body = vim.json.encode({ item = item, quantity = quantity })
+  local header = "content-type: application/json"
+  return vim.system({ "curl", "-sS", "--max-time", "30", "-H", header, "-d", body, url }, { text = true })
+end
+
+local function expect_receipt(request, item, total, currency)
+  local result = request:wait()
+  assert(result.code == 0, result.stderr)
+  local ok, receipt = pcall(vim.json.decode, result.stdout)
+  local wanted = { item = item, total = total, currency = currency }
+  assert(ok and vim.deep_equal(receipt, wanted), "the server answered " .. result.stdout)
+end
+
+-- The panels open when the debugger is connected. The sign of a breakpoint is an x until it works,
+-- which takes js-debug a moment.
+local function wait_for_breakpoint()
+  wait("the session to start", function()
+    return windows() > 1
+  end)
+  vim.wait(300)
+  wait("the breakpoint to be accepted", function()
+    return screen():find("│[BC] +%d")
+  end, 10000)
+end
+
+-- Sends a request that stops in the handler, and reads a value that came with it.
+local function stop_in_handler(language, http)
+  local api, dir = language.api, language.dir
+  local request = order(http, "lamp", 3)
+  expect_stopped(at(dir, api.handler[1], api.handler[2]))
+  evaluate(at(dir, api.quantity[1], api.quantity[2]), "3")
+  return request
+end
+
+-- One request, from the breakpoint in the handler, through a function in another file, to the answer.
+local function follow_request(language, http, total, currency)
+  local api, dir = language.api, language.dir
+  local request = stop_in_handler(language, http)
+  keys("<Space>dsi")
+  if api.entry then
+    expect_stopped(at(dir, api.entry[1], api.entry[2]))
+    keys("<Space>dso")
+  end
+  expect_stopped(at(dir, api.inner[1], api.inner[2]))
+  expect_text("quantity[^\n]*3")
+  keys("<Space>dc")
+  expect_receipt(request, "lamp", total, currency)
+end
+
 -- Everything printed so far, without what nvim-dap always says about starts and ends.
 local function unexpected_messages()
   local messages = lua([[
@@ -216,7 +268,6 @@ end
 
 -- --- the languages ----------------------------------------------------------
 
-local node = data .. "/tools/node/bin/node"
 local languages = {
   {
     dir = "python",
@@ -228,13 +279,20 @@ local languages = {
     print = { "app.py", 'print("answer"' },
     unit_test = { "test_app.py", "assert double(value)" },
     test_value = { "test_app.py", "value) ==" },
-    server = { "server.py", "time.sleep" },
-    attach = {
-      {
-        name = "a port",
-        command = function(port)
-          return { ".venv/bin/python", data .. "/tools/debugpy/src/debugpy", "--listen", tostring(port), "server.py" }
-        end,
+    api = {
+      handler = { "api/main.py", "amount = total" },
+      quantity = { "api/main.py", "quantity)" },
+      inner = { "api/pricing.py", "price =" },
+      same_item = 'order.item == "lamp"',
+      attach = {
+        {
+          name = "a port",
+          command = function(port, http)
+            local debugpy = data .. "/tools/debugpy/src/debugpy"
+            local python = ".venv/bin/python"
+            return { python, debugpy, "--listen", port, "-m", "uvicorn", "api.main:app", "--port", http }
+          end,
+        },
       },
     },
   },
@@ -249,43 +307,41 @@ local languages = {
     print = { "main.go", 'fmt.Println("answer"' },
     unit_test = { "main_test.go", "if double(value)" },
     test_value = { "main_test.go", "value) !=" },
-    server = { "server/main.go", "time.Sleep" },
+    api = {
+      handler = { "api/main.go", "amount := pricing" },
+      quantity = { "api/main.go", "Quantity)" },
+      entry = { "pricing/pricing.go", "func Total" },
+      inner = { "pricing/pricing.go", "price, err" },
+      same_item = 'body.Item == "lamp"',
+      attach = {
+        {
+          name = "a process",
+          choice = "Process",
+          process = true,
+          command = function(_, http)
+            return { fixtures .. "/go/debugged-api", "--port", http }
+          end,
+        },
+        {
+          name = "a port",
+          choice = "Port",
+          command = function(port, http)
+            local listen = "127.0.0.1:" .. port
+            local dlv = { data .. "/tools/delve/dlv", "debug", "--headless", "--accept-multiclient", "--continue" }
+            return vim.list_extend(dlv, { "--listen", listen, "./api", "--", "--port", http })
+          end,
+        },
+      },
+    },
     prepare = function()
       local build = vim
         .system(
-          { "go", "build", "-gcflags=all=-N -l", "-o", "../debugged-server", "./server" },
+          { "go", "build", "-gcflags=all=-N -l", "-o", "debugged-api", "./api" },
           { cwd = fixtures .. "/go", text = true }
         )
         :wait()
       assert(build.code == 0, build.stderr)
-      vim.uv.fs_rename(fixtures .. "/debugged-server", fixtures .. "/go/debugged-server")
     end,
-    attach = {
-      {
-        name = "a process",
-        choice = "Process",
-        process = true,
-        command = function()
-          return { fixtures .. "/go/debugged-server" }
-        end,
-      },
-      {
-        name = "a port",
-        choice = "Port",
-        command = function(port)
-          return {
-            data .. "/tools/delve/dlv",
-            "exec",
-            fixtures .. "/go/debugged-server",
-            "--headless",
-            "--accept-multiclient",
-            "--continue",
-            "--listen",
-            "127.0.0.1:" .. port,
-          }
-        end,
-      },
-    },
   },
   {
     dir = "typescript",
@@ -299,16 +355,19 @@ local languages = {
     print = { "src/app.ts", 'console.log("answer"' },
     unit_test = { "src/app.test.ts", "expect(double({ price: value" },
     test_value = { "src/app.test.ts", "value })" },
-    server = { "src/server.ts", "state.counter += 1" },
-    server_variable = { "src/server.ts", "state.counter += 1" },
-    attach = {
-      {
-        name = "a port",
-        choice = "Port",
-        command = function(port)
-          local loader = "file://" .. data .. "/tools/servers/node_modules/tsx/dist/loader.mjs"
-          return { node, "--inspect=127.0.0.1:" .. port, "--import", loader, fixtures .. "/typescript/src/server.ts" }
-        end,
+    api = {
+      handler = { "src/api/server.ts", "const amount" },
+      quantity = { "src/api/server.ts", "quantity)" },
+      inner = { "src/api/pricing.ts", "const price" },
+      same_item = 'order.item === "lamp"',
+      attach = {
+        {
+          name = "a port",
+          choice = "Port",
+          command = function(port, http)
+            return { "node_modules/.bin/tsx", "--inspect=" .. port, "src/api/server.ts", "--port", http }
+          end,
+        },
       },
     },
   },
@@ -322,22 +381,27 @@ local languages = {
     print = { "app.js", 'console.log("answer"' },
     unit_test = { "app.test.js", "expect(double(value" },
     test_value = { "app.test.js", "value))" },
-    server = { "server.js", "counter += 1" },
-    attach = {
-      {
-        name = "a port",
-        choice = "Port",
-        command = function(port)
-          return { node, "--inspect=127.0.0.1:" .. port, fixtures .. "/javascript/server.js" }
-        end,
-      },
-      {
-        name = "a process",
-        choice = "Process",
-        process = true,
-        command = function()
-          return { node, fixtures .. "/javascript/server.js" }
-        end,
+    api = {
+      handler = { "api/server.js", "const amount" },
+      quantity = { "api/server.js", "quantity)" },
+      inner = { "api/pricing.js", "const price" },
+      same_item = 'order.item === "lamp"',
+      attach = {
+        {
+          name = "a port",
+          choice = "Port",
+          command = function(port, http)
+            return { "node", "--inspect=" .. port, "api/server.js", "--port", http }
+          end,
+        },
+        {
+          name = "a process",
+          choice = "Process",
+          process = true,
+          command = function(_, http)
+            return { "node", "api/server.js", "--port", http }
+          end,
+        },
       },
     },
   },
@@ -443,42 +507,81 @@ do
     ipairs(vim.tbl_filter(function(entry)
       -- The macOS sandbox that blocks the network also blocks ps, which lists the processes.
       return not (driver.offline and entry.process and vim.fn.has("mac") == 1)
-    end, language.attach))
+    end, language.api.attach))
   do
-    test(named("<leader>dA attaches to " .. attach.name .. " and lets go again"), function()
-      local port = free_port()
-      local process = spawn(dir, attach.command(port))
+    test(named("follow a request through a running server, attached to " .. attach.name), function()
+      local port, http = tostring(free_port()), tostring(free_port())
+      local server = spawn(dir, attach.command(port, http))
       local ok, err = pcall(function()
-        if attach.process then
-          vim.wait(1000)
-        else
-          listening(port)
+        listening(http)
+        expect_receipt(order(http, "pencil", 1), "pencil", 10, "EUR")
+        breakpoint_at(dir, language.api.handler)
+        -- Twice, because letting go must not be the end of it. The second time in the middle of a request.
+        for _, paused in ipairs({ false, true }) do
+          keys("<Space>dA")
+          if attach.choice then
+            select_entry(attach.choice)
+          end
+          if attach.process then
+            vim.wait(500)
+            select_entry(tostring(server.pid))
+          else
+            answer("Port", port)
+          end
+          wait_for_breakpoint()
+          local request = paused and stop_in_handler(language, http)
+          if not paused then
+            follow_request(language, http, 30, "EUR")
+          end
+          keys("<Space>dq")
+          wait("the session to end", no_session)
+          if request then
+            expect_receipt(request, "lamp", 30, "EUR")
+          end
+          assert(alive(server), "the server was stopped as well")
+          -- The breakpoint is still set in Neovim, but nobody is there to continue.
+          expect_receipt(order(http, "lamp", 2), "lamp", 20, "EUR")
+          go_to(dir, language.api.handler[1], language.api.handler[2])
         end
-        local target = breakpoint_at(dir, language.server)
-        keys("<Space>dA")
-        if attach.choice then
-          select_entry(attach.choice)
-        end
-        if attach.process then
-          vim.wait(500)
-          select_entry(tostring(process.pid))
-        else
-          answer("Port", tostring(port))
-        end
-        expect_stopped(target)
-        expect_text("counter[^\n]*%d")
-        keys("<Space>dq")
-        wait("the session to end", no_session)
-        vim.wait(1000)
-        assert(alive(process), "the program was stopped as well")
       end)
       clear_breakpoints()
-      process:kill("sigterm")
-      process:wait(5000)
+      server:kill("sigterm")
+      server:wait(5000)
       expect_clean()
       assert(ok, err)
     end)
   end
+
+  test(named("launch.json starts a server with arguments, env and envFile"), function()
+    local http = tostring(free_port())
+    local path = fixtures .. "/" .. dir .. "/.vscode/launch.json"
+    local original = vim.fn.readfile(path)
+    vim.fn.writefile(
+      vim.tbl_map(function(line)
+        return (line:gsub("8000", http))
+      end, original),
+      path
+    )
+    clear_breakpoints()
+    local handler = go_to(dir, language.api.handler[1], language.api.handler[2])
+    keys("<Space>dB")
+    answer("Stop when", language.api.same_item)
+    wait("the breakpoint", function()
+      return lua([[return next(require("dap.breakpoints").get()) ~= nil]])
+    end)
+    keys("<Space>da")
+    select_entry("API")
+    vim.fn.writefile(original, path)
+    wait_for_breakpoint()
+    listening(http)
+    -- The condition does not hold, so this one passes.
+    expect_receipt(order(http, "pencil", 1), "pencil", 12, "USD")
+    follow_request(language, http, 36, "USD")
+    keys("<Space>dq")
+    expect_finished()
+    clear_breakpoints()
+    return here(handler)
+  end)
 
   stop()
 
@@ -527,7 +630,7 @@ test("a key without a debugger explains itself", function()
 end, "The cursor is not in a test")
 
 test("<leader>d still shows line diagnostics, after the wait", function()
-  lua("vim.cmd.edit('src/server.ts')")
+  lua("vim.cmd.edit('src/api/pricing.ts')")
   driver.wait_for_server("ts_ls")
   keys("ggOconst broken: number = 'text';<Esc>")
   wait("a diagnostic", function()

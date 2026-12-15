@@ -349,9 +349,17 @@ local function listening_ports(pid)
   return ports
 end
 
+local inspectors = {}
+
 -- A running Node opens its debug port when it receives SIGUSR1. js-debug leaves that to the editor.
+-- The port stays open, so the second time it is already there.
 local function open_inspector(pid)
   local before, opened = listening_ports(pid), nil
+  for _, port in ipairs({ inspectors[pid] or 9229, 9229 }) do
+    if before[port] then
+      return port
+    end
+  end
   vim.uv.kill(pid, "sigusr1")
   vim.wait(3000, function()
     for port in pairs(listening_ports(pid)) do
@@ -359,6 +367,7 @@ local function open_inspector(pid)
     end
     return opened
   end, 100)
+  inspectors[pid] = opened
   return opened
     or stop_with("Process " .. pid .. " did not open a debug port. If it runs with --inspect, attach by port instead")
 end
@@ -540,6 +549,33 @@ local function replace_folder(value, folder)
   return value
 end
 
+-- KEY=VALUE lines.
+local function read_env_file(path)
+  local env = {}
+  for _, line in ipairs(vim.fn.readfile(path)) do
+    local name, value = line:gsub("^%s*export%s+", ""):match("^%s*([%w_%.]+)%s*=%s*(.-)%s*$")
+    if name then
+      local quoted = value:match("^'([^']*)'") or value:match('^"([^"]*)"')
+      env[name] = quoted or (value:gsub("%s+#.*$", ""))
+    end
+  end
+  return env
+end
+
+-- VS Code reads envFile itself and only passes the result on, so the adapters do not know it.
+local function add_env_files(config)
+  local env = {}
+  for _, path in ipairs(type(config.envFile) == "table" and config.envFile or { config.envFile }) do
+    if not vim.uv.fs_stat(path) then
+      vim.notify("The envFile " .. path .. " does not exist", WARN)
+      return vim.tbl_extend("force", config, { envFile = require("dap").ABORT })
+    end
+    env = vim.tbl_extend("force", env, read_env_file(path))
+  end
+  return next(env) and vim.tbl_extend("force", config, { env = vim.tbl_extend("force", env, config.env or {}) })
+    or config
+end
+
 --- Configurations from the nearest .vscode/launch.json, adjusted to the adapters used here.
 function M.launch_json()
   local start = vim.bo.buftype == "" and vim.fs.dirname(vim.api.nvim_buf_get_name(0)) or vim.fn.getcwd()
@@ -558,6 +594,12 @@ function M.launch_json()
     for key, value in pairs(resolved) do
       config[key] = value
     end
+    if config.type == "go" and config.program then
+      -- Delve builds from the package, which may be in a module below the opened folder.
+      local is_dir = vim.fn.isdirectory(config.program) == 1
+      config.dlvCwd = config.dlvCwd or is_dir and config.program or vim.fs.dirname(config.program)
+      config.cwd = config.cwd or config.dlvCwd
+    end
     config.cwd = config.cwd or folder
     if config.type == "node" then
       config.type = "pwa-node"
@@ -569,7 +611,6 @@ function M.launch_json()
       end
     elseif config.type == "go" then
       config.outputMode = "remote"
-      config.dlvCwd = config.dlvCwd or config.cwd
       if not config.mode or config.mode == "auto" then
         local is_test = config.request == "launch" and (config.program or ""):match("_test%.go$")
         config.mode = config.request == "attach" and "local" or is_test and "test" or "debug"
@@ -577,6 +618,12 @@ function M.launch_json()
     end
     if config.type == "pwa-node" then
       config.console = "internalConsole"
+      -- "tsx" and the like are usually only installed in the project.
+      local runtime = config.runtimeExecutable
+      if runtime and not runtime:find("/", 1, true) then
+        local found = vim.fs.find("node_modules/.bin/" .. runtime, { path = config.cwd, upward = true, limit = 1 })
+        config.runtimeExecutable = found[1] or runtime
+      end
       config.outputCapture = config.outputCapture or "std"
       if config.pauseForSourceMap == nil then
         config.pauseForSourceMap = true
@@ -625,8 +672,26 @@ local function end_session(session)
   ended_at = vim.uv.now()
   dap.set_session(session)
   if session.config.request == "attach" then
-    -- Whatever was running before stays running.
-    dap.disconnect({ terminateDebuggee = false })
+    -- Whatever was running before stays running. Delve would keep the breakpoints, and the program
+    -- would stop at the next one with nobody there to continue it.
+    local none = vim.tbl_map(function()
+      return {}
+    end, require("dap.breakpoints").get())
+    session:set_breakpoints(none, function()
+      -- Delve would also leave a paused program paused.
+      if session.config.type == "go" and session.stopped_thread_id then
+        session:request("continue", { threadId = session.stopped_thread_id })
+      end
+      -- js-debug only lets go at once when its inner session, the one with the program, is closed.
+      for _, child in pairs(session.children) do
+        child:disconnect({ terminateDebuggee = false })
+      end
+      vim.defer_fn(function()
+        if dap.sessions()[session.id] then
+          session:disconnect({ terminateDebuggee = false })
+        end
+      end, next(session.children) and 200 or 0)
+    end)
   else
     dap.terminate({ hierarchy = true })
   end
@@ -649,7 +714,7 @@ function M.restart()
     vim.notify("Attached sessions cannot be restarted; stop with <leader>dq and attach again", WARN)
     return
   end
-  local dap, config = require("dap"), session.config
+  local dap = require("dap")
   end_session(session)
   -- Started again by hand, because not every adapter can restart.
   local waited = 0
@@ -663,7 +728,8 @@ function M.restart()
         return
       end
       timer:close()
-      dap.run(config)
+      -- From the start, so a changed envFile is read again.
+      dap.run_last()
     end)
   )
 end
@@ -738,6 +804,54 @@ function M.setup()
     executable = { command = paths.node, args = { paths.js_debug, "${port}", "127.0.0.1" } },
   }
 
+  -- The sign of a breakpoint says whether it works, which is worth knowing before sending a request.
+  local breakpoints = require("dap.breakpoints")
+  dap.listeners.before.setBreakpoints.portable = function(session, _, response, request)
+    if not response then
+      return
+    end
+    if session.config.type == "pwa-node" then
+      if not session.parent then
+        -- The outermost js-debug session runs no code, so it rejects everything.
+        response.breakpoints = {}
+      elseif session.parent.config.request == "attach" and #response.breakpoints < #request.breakpoints then
+        -- While js-debug connects, it calls every breakpoint rejected. Once connected it says nothing
+        -- about those it already knows, so they are set anew.
+        local buffer = vim.fn.bufadd(request.source.path)
+        session:set_breakpoints({ [buffer] = {} })
+        session:set_breakpoints(breakpoints.get(buffer))
+      end
+    end
+    -- Without the line, nvim-dap takes the answer for all breakpoints of the file.
+    for index, breakpoint in ipairs(response.breakpoints) do
+      breakpoint.line = breakpoint.line or request.breakpoints[index].line
+    end
+  end
+  dap.listeners.after.setBreakpoints.portable = function(_, _, response)
+    for _, breakpoint in ipairs(response and response.breakpoints or {}) do
+      if breakpoint.verified and breakpoint.id then
+        -- nvim-dap only replaces the sign of a rejected breakpoint when this changes.
+        breakpoints.update({ id = breakpoint.id, verified = false })
+        breakpoints.update({ id = breakpoint.id, verified = true })
+      end
+    end
+  end
+
+  -- Asked for variables just after a continue, debugpy answers nothing at all until the thread stops
+  -- again. Letting go of the program meanwhile would break its debug port for good.
+  local Session = require("dap.session")
+  local request = Session.request
+  function Session:request(command, arguments, on_result)
+    if command ~= "variables" or self.config.type ~= "python" or self.stopped_thread_id then
+      return request(self, command, arguments, on_result)
+    elseif not on_result then
+      return nil, { variables = {} }
+    end
+    vim.schedule(function()
+      on_result(nil, { variables = {} })
+    end)
+  end
+
   -- debugpy sometimes exits with an error code after it was told to stop. That is not worth a message.
   local notify = vim.notify
   vim.notify = function(message, ...)
@@ -748,6 +862,7 @@ function M.setup()
   end
 
   dap.providers.configs = { portable = configurations }
+  dap.listeners.on_config.portable = add_env_files
   dap.defaults.fallback.switchbuf = show_source
 
   dap.listeners.after.event_initialized.portable = function()

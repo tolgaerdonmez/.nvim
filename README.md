@@ -1,4 +1,4 @@
-# nvim-portable
+# .nvim
 
 A small, pinned Neovim setup for reading, navigating and debugging code: fuzzy search, symbols,
 definitions, references and a debugger for TypeScript, JavaScript, Go and Python, plus syntax
@@ -9,8 +9,8 @@ It lives next to an existing Neovim setup and never touches it.
 ## Install
 
 ```sh
-git clone <this repository> ~/nvim-portable
-~/nvim-portable/install.sh
+git clone https://github.com/tolgaerdonmez/.nvim ~/.nvim
+~/.nvim/install.sh
 ```
 
 Then run `nvp` instead of `nvim`. Keep the clone: the configuration is used straight from it.
@@ -26,6 +26,20 @@ What has to be on the machine:
   `--without-go` skips Go support.
 - **[uv](https://docs.astral.sh/uv/)**, for debugging Python projects only.
 
+**On macOS, turn on Developer Mode** if you debug Go. Without it, macOS asks for your password when the
+debugger takes control of a program: the first time, and again some hours later. An administrator turns
+it on once:
+
+```sh
+sudo DevToolsSecurity -enable
+```
+
+This shows whether it is on:
+
+```sh
+DevToolsSecurity -status
+```
+
 Everything else is downloaded as a private, pinned copy into `~/.local/share/nvim-portable`
 (about 500 MB), including Neovim itself. After that, nothing is downloaded or updated at startup,
 and it works without a network.
@@ -35,7 +49,7 @@ macOS on Apple silicon is tested. Intel Macs and Linux (glibc) use the same scri
 ## Check
 
 ```sh
-~/nvim-portable/install.sh check
+~/.nvim/install.sh check
 ```
 
 Prints PASS or FAIL for every tool, plugin pin, language, language server and debugger. It opens small
@@ -44,7 +58,7 @@ sample projects, really jumps between their files and really stops at a breakpoi
 ## Uninstall
 
 ```sh
-~/nvim-portable/install.sh uninstall
+~/.nvim/install.sh uninstall
 ```
 
 Removes everything the installer created. The clone and Homebrew packages stay.
@@ -116,36 +130,142 @@ waits half a second; `<leader>dd` does the same at once.
 | TypeScript | tsx, or the compiled file through its source map (`<leader>dc`) | vitest, jest | a process or a port |
 | JavaScript | node | vitest, jest | a process or a port |
 
-Nothing is added to the project. Programs that wait for a debugger are started like this:
+Nothing is added to the project. Python needs 3.10 or newer. `preLaunchTask` in `launch.json` is
+ignored. For Go on macOS, see Developer Mode under [Install](#install).
+
+## Debug a running server
+
+This needs no test: run the server, send it a real request, and follow that request through the code.
+
+1. Start the server so that a debugger can attach, with one of the commands below.
+2. Open the handler in `nvp` and set a breakpoint with `<leader>db`.
+3. Attach with `<leader>dA`. The sign next to the line is `B` when the breakpoint works. An `x` means it
+   does not, or not yet: wait for the `B` before sending anything.
+4. Send the request from another terminal, with `curl` or from the app itself.
+5. Neovim stops in the handler. `<leader>de` shows a value, `<leader>dsi` goes into the next function,
+   also in another file, and `<leader>dso` goes to the next line.
+6. `<leader>dc` lets the request finish.
+7. `<leader>dq` lets go of the server. It keeps running, and you can attach again.
+
+### Start commands
+
+Replace the module, path and port with your own.
+
+**Python**, here FastAPI with uvicorn. Attach to port 5678:
 
 ```sh
-uv run python ~/.local/share/nvim-portable/tools/debugpy/src/debugpy --listen 5678 app.py
+uv run python ~/.local/share/nvim-portable/tools/debugpy/src/debugpy --listen 5678 -m uvicorn api.main:app --port 8000
 ```
+
+A Python server that was started without this cannot be attached to.
+
+**Go**, started by the debugger. Attach to port 2345. The server's own arguments follow `--`:
 
 ```sh
-~/.local/share/nvim-portable/tools/delve/dlv debug --headless --accept-multiclient --continue --listen 127.0.0.1:2345 .
+~/.local/share/nvim-portable/tools/delve/dlv debug --headless --accept-multiclient --continue --listen 127.0.0.1:2345 ./api -- --port 8000
 ```
+
+**Go**, already running. Attach to the process. Build it like this, so that every variable can be read:
 
 ```sh
-node --inspect server.js
+go build -gcflags='all=-N -l' -o /tmp/api ./api && /tmp/api --port 8000
 ```
 
-Limits: Python needs 3.10 or newer, and a Python program can only be attached to when it was started as
-above. `preLaunchTask` in `launch.json` is ignored.
-
-On macOS, Go debugging asks for your password the first time, and again some hours later, unless
-Developer Mode is on. An administrator can turn it on with:
+**TypeScript**, with tsx installed in the project. Attach to port 9229:
 
 ```sh
-sudo DevToolsSecurity -enable
+npx tsx --inspect src/api/server.ts --port 8000
 ```
+
+**JavaScript**. Attach to port 9229:
+
+```sh
+node --inspect api/server.js --port 8000
+```
+
+A Node server that was started without `--inspect` can be attached to as a process.
+
+### Start the server from Neovim
+
+The other way round: `<leader>da` starts an entry of `.vscode/launch.json` under the debugger, with
+arguments, environment variables and an env file. `<leader>dR` starts it again and `<leader>dq` stops it.
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Python API",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": ["api.main:app", "--port", "8000"],
+      "env": { "CURRENCY": "USD" },
+      "envFile": "${workspaceFolder}/api.vars"
+    },
+    {
+      "name": "Go API",
+      "type": "go",
+      "request": "launch",
+      "program": "${workspaceFolder}/api",
+      "cwd": "${workspaceFolder}",
+      "args": ["--port", "8000"],
+      "env": { "CURRENCY": "USD" },
+      "envFile": "${workspaceFolder}/api.vars"
+    },
+    {
+      "name": "TypeScript API",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "tsx",
+      "program": "${workspaceFolder}/src/api/server.ts",
+      "args": ["--port", "8000"],
+      "env": { "CURRENCY": "USD" },
+      "envFile": "${workspaceFolder}/api.vars"
+    },
+    {
+      "name": "JavaScript API",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/api/server.js",
+      "args": ["--port", "8000"],
+      "env": { "CURRENCY": "USD" },
+      "envFile": "${workspaceFolder}/api.vars"
+    }
+  ]
+}
+```
+
+`envFile` can have any name. It holds lines like `PRICE=12`; `env` wins when both set the same variable.
+`${workspaceFolder}` is the directory that contains `.vscode`.
+
+### Traps
+
+- **Reload modes.** `uvicorn --reload` works, and the debugger follows every reload. With
+  `tsx watch --inspect` and `node --watch --inspect` a reload ends the session: attach again with
+  `<leader>dA`. Started from `launch.json`, all three keep working across reloads: add
+  `--reload` to `args`, `"runtimeArgs": ["watch"]` for tsx or `"runtimeArgs": ["--watch"]` for node. Go has no reload mode
+  of its own; after a rebuild it is a new process, so attach again.
+- **`go run`.** Its programs carry no debug information. Attaching works, but the breakpoint stays `x` and
+  never stops. Use one of the Go commands above.
+- **Timeouts.** A client or proxy that waits 30 seconds gives up while you are still reading. The server
+  is fine: `<leader>dc` lets it finish, and the next request works. Raise the timeout where you can, for
+  example `curl --max-time 600`.
+- **The whole server is paused**, not only your request. Everything else it serves waits too, including
+  health checks, so do not do this to a server other people use.
+- **Several requests at one breakpoint.** Look at a value such as the order number to know which one you
+  are in. In Python a step can end up in the other request. In Go, one that arrives at the same moment
+  can pass without a stop of its own.
+- **Only one specific request.** Use `<leader>dB` and a condition in the language of the program:
+  `order.item == "lamp"` in Python, `body.Item == "lamp"` in Go, `order.item === "lamp"` in TypeScript and
+  JavaScript. All other requests pass.
 
 ## Icons and colours
 
 Plain text is the default, so any font works. With a Nerd Font in the terminal:
 
 ```sh
-~/nvim-portable/install.sh icons on
+~/.nvim/install.sh icons on
 ```
 
 A macOS Terminal.app too old for 24-bit colour gets a simpler built-in colour scheme.
@@ -184,3 +304,7 @@ with and without a network.
 | Breakpoint | `F9` | `F9` |
 | Start or continue debugging | `F5` | `F5` |
 | Step over / into / out | `F10` / `F11` / `Shift+F11` | `F10` / `F11` / `Shift+F11` |
+
+## Licence
+
+[MIT](LICENSE)
