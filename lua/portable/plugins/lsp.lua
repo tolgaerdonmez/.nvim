@@ -64,8 +64,8 @@ return {
     vim.lsp.config("pyright", {
       cmd = { paths.node, paths.servers .. "/pyright/langserver.index.js", "--stdio" },
       before_init = function(_, config)
-        local python = (config.root_dir or vim.fn.getcwd()) .. "/.venv/bin/python"
-        if not vim.env.VIRTUAL_ENV and vim.fn.executable(python) == 1 then
+        local python = require("portable.python").find(config.root_dir or vim.fn.getcwd())
+        if python then
           config.settings.python.pythonPath = python
         end
       end,

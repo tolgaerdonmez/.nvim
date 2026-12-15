@@ -8,4 +8,7 @@ return {
   node = tools .. "/node/bin/node",
   servers = tools .. "/servers/node_modules",
   gopls = tools .. "/gopls/gopls",
+  delve = tools .. "/delve/dlv",
+  debugpy = tools .. "/debugpy/src/debugpy",
+  js_debug = tools .. "/js-debug/src/dapDebugServer.js",
 }

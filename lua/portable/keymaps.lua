@@ -58,7 +58,9 @@ local function jump(count)
 end
 map("n", "[d", jump(-1), { desc = "Go to previous diagnostic" })
 map("n", "]d", jump(1), { desc = "Go to next diagnostic" })
+-- <leader>d is also the start of the debugger keys, so it waits for 'timeoutlen' first.
 map("n", "<leader>d", vim.diagnostic.open_float, { desc = "Show line diagnostics" })
+map("n", "<leader>dd", vim.diagnostic.open_float, { desc = "Show line diagnostics, without the wait" })
 map("n", "<leader>D", "<cmd>Telescope diagnostics bufnr=0<CR>", { desc = "Show buffer diagnostics" })
 
 -- Nothing formats on save here; :W stays because the fingers know it.

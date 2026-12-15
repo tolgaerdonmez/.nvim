@@ -1,6 +1,6 @@
 -- Run by `./install.sh check` inside the real config, against a copy of tests/fixtures.
 local fixtures = vim.uv.fs_realpath(vim.env.NVIM_PORTABLE_CHECK)
-local nvim_version, rg_version, node_version, gopls_version =
+local nvim_version, rg_version, node_version, gopls_version, delve_version =
   unpack(vim.split(vim.env.NVIM_PORTABLE_VERSIONS, " ", { plain = true }))
 local data, config = vim.fn.stdpath("data"), vim.fn.stdpath("config")
 local failures = 0
@@ -174,6 +174,81 @@ if vim.uv.fs_stat(data .. "/without-go") then
 else
   navigation("Navigation Go", "gopls", "go/main.go", "OpenDefault", "store/store.go", function()
     return expect(run(require("portable.paths").gopls, "version"):match("gopls v(%S+)"), gopls_version)
+  end)
+end
+
+-- Starts a program under the debugger, stops at a line, and lets it go again.
+local function debugging(label, path, text, adapter)
+  check("Debugging " .. label, function()
+    local detail = adapter()
+    open(path)
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    local line = vim.fn.search(text, "W")
+    assert(line > 0, "line not in fixture")
+    local dap, debug = require("dap"), require("portable.debug")
+    dap.clear_breakpoints()
+    dap.set_breakpoint()
+    debug.file()
+    local stopped, started
+    vim.wait(90000, function()
+      local session = dap.session()
+      started = started or session ~= nil
+      stopped = session and session.stopped_thread_id and session.current_frame
+      return stopped or started and not session
+    end, 50)
+    local at = stopped and stopped.line
+    -- An adapter that is stopped in the middle of reporting complains about it.
+    vim.wait(500)
+    debug.stop()
+    vim.wait(5000, function()
+      return next(dap.sessions()) == nil
+    end, 50)
+    assert(at, "the program did not stop at the breakpoint")
+    expect(at, line)
+    return detail
+  end)
+end
+
+-- nvim-dap announces every start and end.
+vim.notify = function() end
+
+local tools = require("portable.paths").tools
+local function pinned(name)
+  return function()
+    return vim.fs.basename(assert(vim.uv.fs_realpath(tools .. "/" .. name), name .. " is missing"))
+  end
+end
+
+debugging("TypeScript", "typescript/src/index.ts", "registry.register", pinned("js-debug"))
+debugging("JavaScript", "javascript/src/index.js", "cart.add", pinned("js-debug"))
+
+-- The sample needs a .venv, like any uv project.
+local venv = fixtures .. "/python/.venv"
+for _, cmd in ipairs({
+  { "uv", "venv", "--offline", "--python", ">=3.10", venv },
+  { "python3", "-m", "venv", "--without-pip", venv },
+}) do
+  if vim.fn.executable(cmd[1]) == 1 and vim.fn.executable(venv .. "/bin/python") == 0 then
+    vim.system(cmd):wait(30000)
+  end
+end
+local python_version = vim.fn.executable(venv .. "/bin/python") == 1
+    and vim
+      .system({ venv .. "/bin/python", "-c", "import sys; print(sys.version_info[0] * 100 + sys.version_info[1])" })
+      :wait().stdout
+  or ""
+if (tonumber(vim.trim(python_version)) or 0) >= 310 then
+  debugging("Python", "python/main.py", "warehouse.restock", pinned("debugpy"))
+else
+  report("SKIP", "Debugging Python", "needs Python 3.10 or newer ('uv python install' gets one)")
+end
+
+if vim.uv.fs_stat(data .. "/without-go") then
+  report("SKIP", "Debugging Go", "installed with --without-go")
+else
+  io.stdout:write("      (Go: if macOS asks for a password now, that is Delve asking to control the sample program)\n")
+  debugging("Go", "go/main.go", "fmt.Println", function()
+    return "delve " .. expect(run(require("portable.paths").delve, "version"):match("Version: (%S+)"), delve_version)
   end)
 end
 

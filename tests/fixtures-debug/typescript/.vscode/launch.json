@@ -1,0 +1,13 @@
+{
+  // Comments and trailing commas are normal in this file.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "Compiled app",
+      "program": "${workspaceFolder}/dist/app.js",
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+    },
+  ],
+}

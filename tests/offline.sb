@@ -1,0 +1,10 @@
+; macOS sandbox for "no network": nothing but Unix sockets and the loopback interface, which
+; Neovim and the debug adapters use to talk to each other.
+(version 1)
+(allow default)
+(deny network*)
+(allow network* (local unix))
+(allow network* (remote unix))
+(allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))

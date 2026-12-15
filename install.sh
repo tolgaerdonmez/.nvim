@@ -27,7 +27,7 @@ Usage: ./install.sh [command] [options]
   icons on|off     Use Nerd Font icons, or plain text (default)
 
   -y, --yes        Do not ask for confirmation
-  --without-go     Skip the Go language server
+  --without-go     Skip the Go language server and debugger
 EOF
 }
 
@@ -62,6 +62,9 @@ esac
 OS=$(uname -s)
 
 # --- prerequisites -----------------------------------------------------------
+
+# Homebrew and Go may be installed without the shell profile knowing about them yet.
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin"
 
 # Go 1.21 and later can fetch the newer toolchain used to compile gopls by itself.
 have_go() {
@@ -109,7 +112,7 @@ check_prerequisites() {
   fi
 
   if [ "$WITHOUT_GO" = 0 ] && ! have_go; then
-    say "Missing: Go 1.21 or newer (needed by the Go language server)."
+    say "Missing: Go 1.21 or newer (needed by the Go language server and debugger)."
     if [ "$OS" = Darwin ] && command -v brew >/dev/null; then
       confirm "Install it with 'brew install go'?" || die "to continue without Go support, run ./install.sh --without-go"
       brew install go
@@ -206,25 +209,50 @@ install_servers() {
     return
   fi
   rm -f "$DATA/without-go"
-  local dir="$TOOLS/gopls-$GOPLS_VERSION"
-  if [ ! -x "$dir/gopls" ]; then
-    say "Go (compiling gopls $GOPLS_VERSION, this takes a minute or two)"
-    mkdir -p "$WORK/gopls"
+  install_go_tool gopls "$GOPLS_VERSION" golang.org/x/tools/gopls
+  install_go_tool delve "$DELVE_VERSION" github.com/go-delve/delve/cmd/dlv
+  # Both run `go`. Remember where it is, for terminals whose PATH does not include it.
+  mkdir -p "$TOOLS/fallback"
+  ln -sfn "$(command -v go)" "$TOOLS/fallback/go"
+}
+
+# install_go_tool NAME VERSION PACKAGE
+install_go_tool() {
+  local dir="$TOOLS/$1-$2"
+  if [ ! -d "$dir" ]; then
+    say "$1 $2 (compiling, this takes a minute or two)"
+    mkdir -p "$WORK/$1"
     (
       cd "$WORK"
       # Private caches, so nothing stays behind in the user's Go directories.
-      env -u GOOS -u GOARCH GOTOOLCHAIN="go$GOPLS_GO_VERSION" GOWORK=off GOFLAGS=-modcacherw GOBIN="$WORK/gopls" \
-        GOPATH="$WORK/go" GOMODCACHE="$WORK/go/pkg/mod" GOCACHE="$WORK/gocache" \
-        go install "golang.org/x/tools/gopls@v$GOPLS_VERSION"
+      env -u GOOS -u GOARCH GOTOOLCHAIN="go$GO_TOOLCHAIN_VERSION" GOWORK=off GOFLAGS=-modcacherw \
+        GOBIN="$WORK/$1" GOPATH="$WORK/go" GOMODCACHE="$WORK/go/pkg/mod" GOCACHE="$WORK/gocache" \
+        go install "$3@v$2"
     )
-    mv "$WORK/gopls" "$dir"
+    mv "$WORK/$1" "$dir"
   else
-    say "Go (already installed)"
+    say "$1 $2 (already installed)"
   fi
-  ln -sfn "gopls-$GOPLS_VERSION" "$TOOLS/gopls"
-  # gopls runs `go`. Remember where it is, for terminals whose PATH does not include it.
-  mkdir -p "$TOOLS/fallback"
-  ln -sfn "$(command -v go)" "$TOOLS/fallback/go"
+  ln -sfn "$1-$2" "$TOOLS/$1"
+}
+
+install_debuggers() {
+  step "Debuggers"
+  install_archive js-debug "$JS_DEBUG_VERSION" \
+    "https://github.com/microsoft/vscode-js-debug/releases/download/v$JS_DEBUG_VERSION/js-debug-dap-v$JS_DEBUG_VERSION.tar.gz" \
+    "$JS_DEBUG_SHA"
+  install_archive debugpy "$DEBUGPY_VERSION" "$DEBUGPY_URL" "$DEBUGPY_SHA"
+}
+
+# Delve controls another process, which macOS only allows developers to do.
+go_debug_hint() {
+  [ "$OS" = Darwin ] && [ ! -e "$DATA/without-go" ] || return 0
+  DevToolsSecurity -status 2>/dev/null | grep -q enabled && return 0
+  say "Go debugging: macOS asks for your password the first time Delve starts, because Developer Mode is off."
+  say "  To avoid that, run this yourself (needs an administrator): sudo DevToolsSecurity -enable"
+  if ! dseditgroup -o checkmember -m "$(id -un)" _developer >/dev/null 2>&1; then
+    say "  Your account is not in the developer group either: sudo dseditgroup -o edit -a \"$(id -un)\" -t user _developer"
+  fi
 }
 
 install_plugins() {
@@ -269,7 +297,7 @@ do_install() {
   say "This installs nvim-portable:"
   say "  $DATA"
   say "      Neovim $NVIM_VERSION, ripgrep $RG_VERSION, Node $NODE_VERSION, tree-sitter $TREE_SITTER_VERSION,"
-  say "      language servers, plugins and syntax parsers (private copies, about 450 MB)"
+  say "      language servers, debuggers, plugins and syntax parsers (private copies, about 500 MB)"
   say "  $CONFIG -> $ROOT"
   say "  $LAUNCHER"
   say "An existing Neovim and its configuration are not touched."
@@ -283,6 +311,7 @@ do_install() {
 
   install_tools
   install_servers
+  install_debuggers
   ln -sfn "$ROOT" "$CONFIG"
   install_plugins
 
@@ -304,16 +333,23 @@ EOF
       ;;
   esac
   say "Verify it with: ./install.sh check"
+  go_debug_hint
+  if ! command -v uv >/dev/null; then
+    say "Python debugging uses the project's .venv, which uv creates. uv is not installed (brew install uv)."
+  fi
 }
 
 do_check() {
+  local failed=0
   [ -x "$TOOLS/nvim/bin/nvim" ] || die "nvim-portable is not installed; run ./install.sh"
   [ -x "$LAUNCHER" ] || die "$LAUNCHER is missing; run ./install.sh"
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/nvp-check.XXXXXX")
   trap 'rm -rf "$WORK"' EXIT
   cp -R "$ROOT/tests/fixtures" "$WORK/fixtures"
-  NVIM_PORTABLE_CHECK="$WORK/fixtures" NVIM_PORTABLE_VERSIONS="$NVIM_VERSION $RG_VERSION $NODE_VERSION $GOPLS_VERSION" \
-    "$LAUNCHER" --headless -c "luafile $ROOT/scripts/check.lua" </dev/null
+  NVIM_PORTABLE_CHECK="$WORK/fixtures" NVIM_PORTABLE_VERSIONS="$NVIM_VERSION $RG_VERSION $NODE_VERSION $GOPLS_VERSION $DELVE_VERSION" \
+    "$LAUNCHER" --headless -c "luafile $ROOT/scripts/check.lua" </dev/null || failed=1
+  go_debug_hint
+  return "$failed"
 }
 
 do_uninstall() {

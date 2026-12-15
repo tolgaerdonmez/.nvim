@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs the committed state of this repository into a throwaway home directory and tests it there.
-# Nothing outside that directory is read or written. Needs the network, Go, git and a C compiler.
+# Nothing outside that directory is read or written. Needs the network, Go, uv, git and a C compiler.
+# On macOS a password may be asked once, when Delve starts the first Go program.
 set -uo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -11,20 +12,22 @@ failed=0
 trap 'if [ "$failed" = 0 ]; then rm -rf "$root"; else echo "kept for inspection: $root"; fi' EXIT
 
 mkdir -p "$home" "$root/path" "$root/tmp"
-# Only Go is taken from this machine, next to what the system itself ships.
+# Only Go and uv are taken from this machine, next to what the system itself ships.
 ln -s "$(command -v go)" "$root/path/go"
+uv=$(command -v uv) || { echo "uv is needed for the Python debugging tests" >&2; exit 1; }
+ln -s "$uv" "$root/path/uv"
 
 isolated() {
   env -i HOME="$home" USER=tester TERM=xterm-256color COLORTERM=truecolor LANG=en_US.UTF-8 TMPDIR="$root/tmp" \
-    PATH="$root/path:/usr/bin:/bin:/usr/sbin:/sbin" "$@"
+    UV_PYTHON_INSTALL_DIR="$root/uv/python" UV_CACHE_DIR="$root/uv/cache" \
+    PATH="$root/path:/usr/bin:/bin:/usr/sbin:/sbin:$data/tools/node/bin" "$@"
 }
 
 offline() {
   if [ "$(uname -s)" = Darwin ]; then
-    isolated /usr/bin/sandbox-exec -p \
-      '(version 1)(allow default)(deny network*)(allow network* (local unix))(allow network* (remote unix))' "$@"
+    isolated /usr/bin/sandbox-exec -f "$repo/tests/offline.sb" "$@"
   else
-    isolated unshare --map-root-user --net "$@"
+    isolated unshare --map-root-user --net sh -c 'ip link set lo up; exec "$@"' sh "$@"
   fi
 }
 
@@ -90,6 +93,20 @@ nothing_running() {
   ! pgrep -fl "$root/home"
 }
 
+# The projects to debug, as a person would have them: installed, with the server's language tools.
+prepare_debug_projects() {
+  projects="$root/tmp/projects"
+  cp -R "$root/clone/tests/fixtures-debug" "$projects" &&
+    (cd "$projects/python" && isolated "$uv" sync --quiet) &&
+    (cd "$projects/typescript" && isolated npm ci --no-audit --no-fund && isolated node node_modules/typescript/bin/tsc) &&
+    (cd "$projects/javascript" && isolated npm ci --no-audit --no-fund)
+}
+
+debugging() {
+  isolated env NVIM_LOG_FILE="$root/nvim.log" "$data/tools/nvim/bin/nvim" -l "$root/clone/tests/debug_spec.lua" \
+    "$home/.local/bin/nvp" "$root/tmp/projects" "$@"
+}
+
 behaviour() {
   local copy="$root/tmp/fixtures-${1:-online}"
   cp -R "$root/clone/tests/fixtures" "$copy"
@@ -114,9 +131,14 @@ step "damaging the install is noticed" damage
 step "installing again repairs it" isolated "$install" --yes
 step "plugins are at the locked commits again" pins_honoured
 step "the clone still has no local changes" clone_clean
+# First, because uv also downloads a Python here that check uses.
+step "debug projects are installed" prepare_debug_projects
 show "check" isolated "$install" check
 show "behaviour" behaviour
 show "behaviour without network" behaviour offline
+echo
+show "debugging" debugging
+show "debugging without network" debugging offline
 echo
 step "check without network" offline "$install" check
 step "the clone still has no local changes" clone_clean

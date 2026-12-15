@@ -1,9 +1,10 @@
 {
   "name": "nvim-portable-servers",
   "private": true,
-  "description": "Language servers, pinned by package-lock.json",
+  "description": "Language servers and the TypeScript runner for debugging, pinned by package-lock.json",
   "dependencies": {
     "pyright": "1.1.414",
+    "tsx": "4.23.16",
     "typescript": "6.0.3",
     "typescript-language-server": "6.0.2"
   }

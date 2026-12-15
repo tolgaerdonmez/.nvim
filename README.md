@@ -1,8 +1,8 @@
 # nvim-portable
 
-A small, pinned Neovim setup for reading and navigating code: fuzzy search, symbols, definitions
-and references for TypeScript, JavaScript, Go and Python, plus syntax highlighting for those and
-SQL, JSON, YAML, Bash, Markdown, Lua, Dockerfile, HTML and CSS.
+A small, pinned Neovim setup for reading, navigating and debugging code: fuzzy search, symbols,
+definitions, references and a debugger for TypeScript, JavaScript, Go and Python, plus syntax
+highlighting for those and SQL, JSON, YAML, Bash, Markdown, Lua, Dockerfile, HTML and CSS.
 
 It lives next to an existing Neovim setup and never touches it.
 
@@ -24,9 +24,10 @@ What has to be on the machine:
   offers to open their installer.
 - **Go 1.21 or newer**, for Go projects only. On macOS the installer offers `brew install go`.
   `--without-go` skips Go support.
+- **[uv](https://docs.astral.sh/uv/)**, for debugging Python projects only.
 
 Everything else is downloaded as a private, pinned copy into `~/.local/share/nvim-portable`
-(about 450 MB), including Neovim itself. After that, nothing is downloaded or updated at startup,
+(about 500 MB), including Neovim itself. After that, nothing is downloaded or updated at startup,
 and it works without a network.
 
 macOS on Apple silicon is tested. Intel Macs and Linux (glibc) use the same script but are untested.
@@ -37,8 +38,8 @@ macOS on Apple silicon is tested. Intel Macs and Linux (glibc) use the same scri
 ~/nvim-portable/install.sh check
 ```
 
-Prints PASS or FAIL for every tool, plugin pin, language and language server. It opens small sample
-projects and really jumps between their files.
+Prints PASS or FAIL for every tool, plugin pin, language, language server and debugger. It opens small
+sample projects, really jumps between their files and really stops at a breakpoint.
 
 ## Uninstall
 
@@ -81,7 +82,63 @@ In a search window: `<C-j>` / `<C-k>` move, `<CR>` opens, `<C-v>` opens in a spl
 `<leader>fS` needs a file of that language to be open. The status line shows the language server
 with a spinner while it is still loading, and a tick once it is ready.
 
+Text search takes regular expressions, so a literal `(` is typed as `\(`.
+
 No key needs Option/Alt.
+
+## Debugging
+
+The keys are the same in every language.
+
+| Key | What it does |
+| --- | --- |
+| `<leader>db` / `<leader>dB` | Breakpoint / breakpoint with a condition |
+| `<leader>dr` | Debug this file (Go: this package main) |
+| `<leader>dpr` | Debug the test under the cursor |
+| `<leader>dA` | Attach to a running program |
+| `<leader>da` | Choose an entry of `.vscode/launch.json` |
+| `<leader>dc` | Continue, or choose what to start |
+| `<leader>dso` / `dsi` / `dsu` | Step over / into / out |
+| `<leader>dg` | Run to the cursor |
+| `<leader>de` | Value under the cursor, or of the selection |
+| `<leader>dR` / `<leader>dq` | Restart / stop (an attached program keeps running) |
+| `<leader>du` | Show or hide the panels |
+
+`F5`, `F10` and `F11` also continue, step over and step into.
+
+`<leader>d` alone shows the problem on the current line. Because it is also the start of these keys it
+waits half a second; `<leader>dd` does the same at once.
+
+| Language | Starts with | Tests | Attach to |
+| --- | --- | --- | --- |
+| Python | the nearest `.venv`, as made by `uv sync` | pytest | a port |
+| Go | Delve | `go test`, including `t.Run` | a process or a port |
+| TypeScript | tsx, or the compiled file through its source map (`<leader>dc`) | vitest, jest | a process or a port |
+| JavaScript | node | vitest, jest | a process or a port |
+
+Nothing is added to the project. Programs that wait for a debugger are started like this:
+
+```sh
+uv run python ~/.local/share/nvim-portable/tools/debugpy/src/debugpy --listen 5678 app.py
+```
+
+```sh
+~/.local/share/nvim-portable/tools/delve/dlv debug --headless --accept-multiclient --continue --listen 127.0.0.1:2345 .
+```
+
+```sh
+node --inspect server.js
+```
+
+Limits: Python needs 3.10 or newer, and a Python program can only be attached to when it was started as
+above. `preLaunchTask` in `launch.json` is ignored.
+
+On macOS, Go debugging asks for your password the first time, and again some hours later, unless
+Developer Mode is on. An administrator can turn it on with:
+
+```sh
+sudo DevToolsSecurity -enable
+```
 
 ## Icons and colours
 
@@ -97,10 +154,11 @@ A macOS Terminal.app too old for 24-bit colour gets a simpler built-in colour sc
 
 | What | Where |
 | --- | --- |
-| Neovim, ripgrep, Node, tree-sitter, gopls | `scripts/versions.sh`, downloads verified by SHA-256 |
+| Neovim, ripgrep, Node, tree-sitter, js-debug, debugpy | `scripts/versions.sh`, downloads verified by SHA-256 |
+| gopls, Delve and the Go that compiles them | `scripts/versions.sh`, verified by Go's checksum database |
 | Plugins | `lazy-lock.json` |
 | Syntax parsers | fixed by the nvim-treesitter commit in `lazy-lock.json` |
-| TypeScript and Python servers | `servers/package-lock.json` |
+| TypeScript and Python servers, tsx | `servers/package-lock.json` |
 
 Using the configuration with another Neovim needs version 0.12 or newer; older ones show a message
 and start without it.
@@ -123,3 +181,6 @@ with and without a network.
 | Back / forward | `Ctrl+-` / `Ctrl+Shift+-` | `Ctrl+Alt+-` / `Ctrl+Shift+-` |
 | Next problem | `F8` | `F8` |
 | File tree | `Cmd+Shift+E` | `Ctrl+Shift+E` |
+| Breakpoint | `F9` | `F9` |
+| Start or continue debugging | `F5` | `F5` |
+| Step over / into / out | `F10` / `F11` / `Shift+F11` | `F10` / `F11` / `Shift+F11` |

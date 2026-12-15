@@ -36,7 +36,15 @@ TREE_SITTER_SHA=(
   8dac3c89bb632eece700ea7a261ad963b251f2228c4aef3b58458ebea8dbe4eb
 )
 
-# gopls refuses newer language versions than the Go it was compiled with, so it is compiled with
+# Debug adapters, the same file for every platform.
+JS_DEBUG_VERSION=1.151.0
+JS_DEBUG_SHA=e106f4b93e28240a6d02587709c9b243b866f0fa4a2db3fc44d6e7f69bef27d4
+DEBUGPY_VERSION=1.8.22
+DEBUGPY_SHA=e489c7268e1c7b41e13b438d9c533d2a7af73fb59bf8cd30fead8286c1c39c4e
+DEBUGPY_URL=https://files.pythonhosted.org/packages/44/9d/3cb6693342acf96802dba89934a5b8da43c201d764ebd1f2c0514a3d42bd/debugpy-1.8.22.tar.gz
+
+# gopls and Delve refuse newer language versions than the Go they were compiled with, so they are compiled with
 # this one even when the machine's Go is older. Go downloads and verifies it by itself.
 GOPLS_VERSION=0.23.0
-GOPLS_GO_VERSION=1.27.5
+DELVE_VERSION=1.27.2
+GO_TOOLCHAIN_VERSION=1.27.5

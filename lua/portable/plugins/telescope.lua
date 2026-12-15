@@ -42,6 +42,8 @@ return {
         lsp_type_definitions = wide,
         -- Wider than the rest, so the file and the symbol name both fit.
         lsp_dynamic_workspace_symbols = {
+          -- p/v/src/node/server/index.ts: the end of a path says more than its start.
+          path_display = { shorten = { len = 1, exclude = { -2, -1 } } },
           fname_width = 32,
           symbol_width = 28,
           layout_config = { horizontal = { width = 0.95, preview_width = 0.45 } },

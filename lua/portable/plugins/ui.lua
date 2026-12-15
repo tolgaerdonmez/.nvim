@@ -127,6 +127,12 @@ return {
     },
   },
   {
+    -- Choices and questions in a window; long lists can be searched.
+    "stevearc/dressing.nvim",
+    event = "VeryLazy",
+    opts = { select = { backend = { "telescope", "builtin" } } },
+  },
+  {
     "folke/which-key.nvim",
     event = "VeryLazy",
     init = function()
@@ -140,6 +146,9 @@ return {
       }),
       spec = {
         { "<leader>c", group = "code" },
+        { "<leader>d", group = "debug" },
+        { "<leader>dp", group = "test" },
+        { "<leader>ds", group = "step" },
         { "<leader>e", group = "explorer" },
         { "<leader>f", group = "find" },
         { "<leader>h", group = "git hunks" },
