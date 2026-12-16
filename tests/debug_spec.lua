@@ -77,7 +77,12 @@ local function leftovers(allowed)
     local ours = command:find(fixtures, 1, true)
       or (
         command:find(data, 1, true)
-        and (command:find("/delve") or command:find("/debugpy") or command:find("/js%-debug"))
+        and (
+          command:find("/delve")
+          or command:find("/debugpy")
+          or command:find("/js%-debug")
+          or command:find("/codelldb")
+        )
       )
     if
       ours
@@ -342,6 +347,32 @@ local languages = {
         :wait()
       assert(build.code == 0, build.stderr)
     end,
+  },
+  {
+    dir = "rust",
+    file = "app/src/main.rs",
+    call = { "app/src/main.rs", "let answer" },
+    inside = { "app/src/main.rs", "let result" },
+    after = { "app/src/main.rs", "assert!(" },
+    variable = { "app/src/main.rs", "start);" },
+    print = { "app/src/main.rs", 'println!("answer' },
+    unit_test = { "app/src/main.rs", "let total = double(value)" },
+    test_value = { "app/src/main.rs", "value);" },
+    api = {
+      handler = { "api/src/main.rs", "let amount" },
+      quantity = { "api/src/main.rs", "quantity)" },
+      inner = { "api/src/pricing.rs", "let price" },
+      same_item = 'order.item == "lamp"',
+      attach = {
+        {
+          name = "a process",
+          process = true,
+          command = function(_, http)
+            return { fixtures .. "/rust/target/debug/api", "--port", http }
+          end,
+        },
+      },
+    },
   },
   {
     dir = "typescript",
@@ -684,6 +715,71 @@ driver.test("python: the project did not get debugpy", function()
     assert(not text:find("debugpy"), name .. " mentions debugpy")
   end
 end)
+stop()
+
+start("rust", { "app/src/orders.rs" })
+
+test("rust: String, Vec, Option and struct are readable", function()
+  local target = breakpoint_at("rust", { "app/src/orders.rs", "let total" })
+  keys("<Space>dpr")
+  local where = expect_stopped(target)
+  for name, value in pairs({
+    ["order ="] = 'item[^\n]*"lamp".*quantity[^\n]*3',
+    ["sizes ="] = "7[^\n]*8[^\n]*9",
+    ["note ="] = 'Some[^\n]*"fragile"',
+    ["missing:"] = "None",
+  }) do
+    evaluate(at("rust", "app/src/orders.rs", name), value)
+  end
+  keys("<Space>dq")
+  expect_finished()
+  return where
+end)
+
+test("rust: a panic stops at the line that caused it", function()
+  clear_breakpoints()
+  local target = go_to("rust", "app/src/orders.rs", "assert_eq!(super")
+  keys("<Space>dpr")
+  local where = expect_stopped(target)
+  keys("<Space>dc")
+  expect_finished()
+  return where
+end)
+
+test("rust: a library file asks which binary, a restart does not", function()
+  local target = breakpoint_at("rust", { "app/src/bin/report.rs", "let order" })
+  lua("vim.cmd.edit('app/src/orders.rs')")
+  keys("<Space>dr")
+  select_entry("report")
+  local where = expect_stopped(target)
+  keys("<Space>dso")
+  keys("<Space>dR")
+  expect_stopped(target)
+  keys("<Space>dq")
+  expect_finished()
+  return where
+end)
+
+test("rust: a failed build shows why", function()
+  local path = fixtures .. "/rust/app/src/bin/report.rs"
+  local original = vim.fn.readfile(path)
+  vim.fn.writefile({ "fn main() {", "    let total: u32 = missing;", "}" }, path)
+  lua("vim.cmd('silent edit! app/src/bin/report.rs')")
+  keys("<Space>dr")
+  expect_text("cannot find value `missing`")
+  assert(no_session())
+  keys("q")
+  wait("the errors to close", function()
+    return windows() == 1
+  end)
+  vim.fn.writefile(original, path)
+  lua("vim.cmd('silent edit!')")
+  local target = breakpoint_at("rust", { "app/src/bin/report.rs", "let order" })
+  keys("<Space>dr")
+  expect_stopped(target)
+  keys("<Space>dq")
+  expect_finished()
+end, "The build failed")
 stop()
 
 -- Neovim opened above the projects, as in a monorepo.

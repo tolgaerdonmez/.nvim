@@ -1,22 +1,67 @@
+-- While rust-analyzer loads a project it answers "nothing found", where the other servers wait.
+-- So its keys wait instead: the last one pressed runs when it is ready, if the cursor is still there.
+local rust = { loading = {}, waiting = {} }
+
+function rust.status(_, status, ctx)
+  rust.loading[ctx.client_id] = not status.quiescent
+  if not status.quiescent then
+    return
+  end
+  if status.health ~= "ok" and status.message then
+    local message = status.message
+    if message:find("rust-src", 1, true) then
+      message = "the toolchain has no standard library sources. Run 'rustup component add rust-src'"
+    end
+    vim.notify_once("Rust: " .. message, vim.log.levels.WARN)
+  end
+  local action = rust.waiting[ctx.client_id]
+  if action then
+    rust.waiting[ctx.client_id] = nil
+    vim.api.nvim_echo({ { "" } }, false, {})
+    action()
+  end
+end
+
+local function when_loaded(action)
+  return function()
+    local client = vim.lsp.get_clients({ bufnr = 0, name = "rust_analyzer" })[1]
+    if not client or rust.loading[client.id] == false then
+      return action()
+    end
+    local function place()
+      return vim.api.nvim_get_current_win() .. " " .. table.concat(vim.fn.getpos("."), " ") .. vim.fn.bufnr()
+    end
+    local pressed = place()
+    vim.api.nvim_echo({ { "Waiting for rust-analyzer to load the project" } }, false, {})
+    rust.waiting[client.id] = function()
+      if place() == pressed then
+        action()
+      end
+    end
+  end
+end
+
 local function on_attach(ev)
   local function map(modes, lhs, rhs, desc)
     vim.keymap.set(modes, lhs, rhs, { buffer = ev.buf, silent = true, desc = desc })
   end
 
-  local function definition_in(split)
-    return function()
-      vim.cmd(split)
-      vim.cmd("Telescope lsp_definitions")
-    end
+  local function find(what, split)
+    return when_loaded(function()
+      if split then
+        vim.cmd(split)
+      end
+      vim.cmd("Telescope lsp_" .. what)
+    end)
   end
 
-  map("n", "gR", "<cmd>Telescope lsp_references<CR>", "Show references")
-  map("n", "gD", "<cmd>Telescope lsp_definitions<CR>", "Go to definition")
-  map("n", "gd", definition_in("vsplit"), "Open definition in vertical split")
-  map("n", "ghd", definition_in("split"), "Open definition in horizontal split")
-  map("n", "gi", "<cmd>Telescope lsp_implementations<CR>", "Go to implementations")
-  map("n", "gt", "<cmd>Telescope lsp_type_definitions<CR>", "Go to type definition")
-  map("n", "K", vim.lsp.buf.hover, "Show documentation under cursor")
+  map("n", "gR", find("references"), "Show references")
+  map("n", "gD", find("definitions"), "Go to definition")
+  map("n", "gd", find("definitions", "vsplit"), "Open definition in vertical split")
+  map("n", "ghd", find("definitions", "split"), "Open definition in horizontal split")
+  map("n", "gi", find("implementations"), "Go to implementations")
+  map("n", "gt", find("type_definitions"), "Go to type definition")
+  map("n", "K", when_loaded(vim.lsp.buf.hover), "Show documentation under cursor")
   map({ "n", "v" }, "<leader>ca", vim.lsp.buf.code_action, "See code actions")
   map("n", "<leader>rn", vim.lsp.buf.rename, "Rename symbol")
   map({ "n", "v" }, "<leader>mp", vim.lsp.buf.format, "Format file or selection")
@@ -79,21 +124,55 @@ return {
       },
     })
 
+    local rust_root = vim.lsp.config.rust_analyzer.root_dir
+    vim.lsp.config("rust_analyzer", {
+      cmd = { paths.rust_analyzer },
+      -- The standard library belongs to the project it was opened from, wherever the toolchain is.
+      root_dir = function(bufnr, on_dir)
+        if not vim.api.nvim_buf_get_name(bufnr):find("/rustlib/src/", 1, true) then
+          return rust_root(bufnr, on_dir)
+        end
+        local client = vim.lsp.get_clients({ name = "rust_analyzer" })[1]
+        if client then
+          on_dir(client.root_dir)
+        end
+      end,
+      handlers = { ["experimental/serverStatus"] = rust.status },
+      settings = {
+        ["rust-analyzer"] = {
+          -- A directory of its own. Otherwise the debugger's builds wait for its checks.
+          cargo = { targetDir = true },
+          -- The default only finds types, not functions.
+          workspace = { symbol = { search = { kind = "all_symbols" } } },
+        },
+      },
+    })
+
     if vim.fn.executable(paths.node) == 1 then
       vim.lsp.enable({ "ts_ls", "pyright" })
     end
-    if vim.fn.executable(paths.gopls) == 1 then
-      if vim.fn.executable("go") == 1 then
-        vim.lsp.enable("gopls")
-      else
-        vim.api.nvim_create_autocmd("FileType", {
-          pattern = "go",
-          once = true,
-          callback = function()
-            vim.notify("Go navigation is off: the 'go' command is not in PATH", vim.log.levels.WARN)
-          end,
-        })
+
+    -- These two run the language's own tools. Without them, say so once and leave the server off.
+    local function enable(server, path, filetype, tools)
+      if vim.fn.executable(path) == 0 then
+        return
       end
+      for _, tool in ipairs(tools) do
+        if vim.fn.executable(tool) == 0 then
+          vim.api.nvim_create_autocmd("FileType", {
+            pattern = filetype,
+            once = true,
+            callback = function()
+              local message = "%s navigation is off: the '%s' command is not in PATH"
+              vim.notify(message:format(filetype:gsub("^%l", string.upper), tool), vim.log.levels.WARN)
+            end,
+          })
+          return
+        end
+      end
+      vim.lsp.enable(server)
     end
+    enable("gopls", paths.gopls, "go", { "go" })
+    enable("rust_analyzer", paths.rust_analyzer, "rust", { "cargo", "rustc" })
   end,
 }

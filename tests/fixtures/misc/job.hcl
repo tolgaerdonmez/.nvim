@@ -1,0 +1,3 @@
+job "demo" {
+  enabled = true
+}

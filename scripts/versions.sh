@@ -43,6 +43,22 @@ DEBUGPY_VERSION=1.8.22
 DEBUGPY_SHA=e489c7268e1c7b41e13b438d9c533d2a7af73fb59bf8cd30fead8286c1c39c4e
 DEBUGPY_URL=https://files.pythonhosted.org/packages/44/9d/3cb6693342acf96802dba89934a5b8da43c201d764ebd1f2c0514a3d42bd/debugpy-1.8.22.tar.gz
 
+# Rust. Both are prebuilt; the toolchain itself comes from the machine.
+RUST_ANALYZER_VERSION=2026-12-14
+RUST_ANALYZER_SHA=(
+  ee92f8dc78d46b0e8929d18da8184f40f6e839c009a7bc1b64a3d4ad00ee9e4f
+  558f50537c3852ca9f911c08fbc9252def05aedfa45f9c0ad641e93b4eab04db
+  f09f3e77c07f928b9dc8d56589fb33104f8fe0a4c2a7ea8cf3984d33f3f34058
+  44c2436c03cc11c5d937bcb6724f7af28ee82912bc8dfd40d93d552b4f683584
+)
+CODELLDB_VERSION=1.12.3
+CODELLDB_SHA=(
+  2f114a990e1b368dd1dbd33c80c0e719767af2d228391ec0df0571c957f9ac91
+  e25cc716b94c62c07fec268ff2785d2b797245b160502baef8b9c970a0c4d8e8
+  0887f67d440554617894266f80706b700907c36b95e6e49d23b95a0e05318101
+  1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1
+)
+
 # gopls and Delve refuse newer language versions than the Go they were compiled with, so they are compiled with
 # this one even when the machine's Go is older. Go downloads and verifies it by itself.
 GOPLS_VERSION=0.23.0

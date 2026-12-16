@@ -1,4 +1,4 @@
--- One set of debugger actions for Python, Go, JavaScript and TypeScript.
+-- One set of debugger actions for Python, Go, Rust, JavaScript and TypeScript.
 local paths = require("portable.paths")
 
 local M = {}
@@ -44,6 +44,11 @@ end
 
 local function field(node, name)
   return node:field(name)[1]
+end
+
+-- A compiled program can have any name, so only the many that belong to the system and to apps go.
+local function maybe_compiled(command)
+  return not command:match("^/System/") and not command:match("^/usr/") and not command:find(".app/Contents/", 1, true)
 end
 
 -- --- Python ------------------------------------------------------------------
@@ -183,12 +188,7 @@ function go.attach()
   return {
     {
       label = "Process",
-      -- A Go program can have any name, so only the many that belong to the system and to apps go.
-      process = function(command)
-        return not command:match("^/System/")
-          and not command:match("^/usr/")
-          and not command:find(".app/Contents/", 1, true)
-      end,
+      process = maybe_compiled,
       config = function(pid)
         return { name = "Go: process " .. pid, type = "go", request = "attach", mode = "local", processId = pid }
       end,
@@ -201,6 +201,297 @@ function go.attach()
       end,
     },
   }
+end
+
+-- --- Rust --------------------------------------------------------------------
+
+local rust = {}
+
+-- Waits for an answer without blocking the editor. nvim-dap prepares a configuration in a coroutine.
+local function await(ask)
+  local caller = coroutine.running()
+  ask(vim.schedule_wrap(function(...)
+    assert(coroutine.resume(caller, ...))
+  end))
+  return coroutine.yield()
+end
+
+local function pick(items, prompt)
+  if #items < 2 then
+    return items[1]
+  end
+  return await(function(answer)
+    vim.ui.select(items, {
+      prompt = prompt,
+      format_item = function(item)
+        return item.name
+      end,
+    }, answer)
+  end)
+end
+
+local function cargo_metadata(path)
+  if vim.fn.executable("cargo") == 0 then
+    stop_with("Rust debugging is off: the 'cargo' command is not in PATH")
+  end
+  local root = vim.fs.root(path, "Cargo.toml")
+  if not root then
+    stop_with("No Cargo.toml found for " .. vim.fs.basename(path))
+  end
+  local cmd = { "cargo", "metadata", "--no-deps", "--format-version=1" }
+  local result = vim.system(cmd, { cwd = root, text = true }):wait()
+  if result.code ~= 0 then
+    stop_with(vim.trim(result.stderr))
+  end
+  return vim.json.decode(result.stdout, { luanil = { object = true } })
+end
+
+-- The part of a project that a file is compiled into: its library, a binary, an example or a test.
+local function cargo_target(metadata, path)
+  local found, depth = {}, -1
+  for _, package in ipairs(metadata.packages) do
+    for _, target in ipairs(package.targets) do
+      local dir = vim.fs.dirname(target.src_path)
+      local inside = vim.fs.relpath(dir, path)
+      local item = { package = package, target = target, inside = inside }
+      if target.src_path == path then
+        return item
+      elseif inside and target.kind[1] ~= "custom-build" and #dir >= depth then
+        found, depth = #dir > depth and {} or found, #dir
+        table.insert(found, item)
+      end
+    end
+  end
+  -- src/ often holds both a library and a binary. The file belongs to the one that declares its module.
+  for _, item in ipairs(found) do
+    local module = item.inside:match("^[%w_]+")
+    local source = table.concat(vim.fn.readfile(item.target.src_path), "\n")
+    if source:find("%f[%w]mod%s+" .. module .. "%s*[;{]") then
+      return item
+    end
+  end
+  return found[1] or stop_with(vim.fs.basename(path) .. " is not part of this Cargo project")
+end
+
+local function cargo_flag(target)
+  local kind = target.kind[1]
+  if kind == "bin" or kind == "example" or kind == "test" or kind == "bench" then
+    return { "--" .. kind, target.name }
+  end
+  return { "--lib" }
+end
+
+local function runnable(packages)
+  local result = {}
+  for _, package in ipairs(packages) do
+    for _, target in ipairs(package.targets) do
+      if target.kind[1] == "bin" then
+        table.insert(result, { package = package, target = target })
+      end
+    end
+  end
+  return result
+end
+
+-- The binary this file is the start or a part of, or else those of its package, or of the workspace.
+function rust.file()
+  local path = vim.uv.fs_realpath(current_file())
+  local metadata = cargo_metadata(path)
+  local here = cargo_target(metadata, path)
+  local kind = here.target.kind[1]
+  local choices = (kind == "bin" or kind == "example") and { here } or runnable({ here.package })
+  if #choices == 0 then
+    choices = runnable(metadata.packages)
+  end
+  if #choices == 0 then
+    stop_with("This project has no binary. Debug a test with <leader>dpr")
+  end
+  local config = { type = "lldb", request = "launch", cwd = metadata.workspace_root }
+  for _, choice in ipairs(choices) do
+    choice.name = choice.target.name
+    choice.args = { "build", "--manifest-path", choice.package.manifest_path, unpack(cargo_flag(choice.target)) }
+    if choice.name == choice.package.default_run then
+      choices = { choice }
+      break
+    end
+  end
+  if #choices == 1 then
+    config.name, config.cargo = "Rust: " .. choices[1].name, { args = choices[1].args }
+    return config
+  end
+  config.name = "Rust: choose a binary"
+  -- nvim-dap calls this when it starts. A restart uses the same table, so it does not ask again.
+  return setmetatable(config, {
+    __call = function()
+      local choice = pick(choices, "Binary")
+      choices = choice and { choice } or choices
+      local cargo = choice and { args = choice.args } or require("dap").ABORT
+      return vim.tbl_extend("force", config, { cargo = cargo })
+    end,
+  })
+end
+
+-- #[test], and what other crates call theirs: #[tokio::test], #[rstest], #[test_case(1)].
+local function rust_test_attribute(node)
+  local previous = node:prev_named_sibling()
+  while previous and (previous:type() == "attribute_item" or previous:type():match("comment$")) do
+    local name = text(previous):match("^#%[%s*([%w_:]+)")
+    if name and name:find("test", 1, true) then
+      return name
+    end
+    previous = previous:prev_named_sibling()
+  end
+end
+
+function rust.test()
+  local path = vim.uv.fs_realpath(current_file())
+  local names, attribute = {}, nil
+  climb(function(node)
+    local kind = node:type()
+    while kind == "attribute_item" and node:next_named_sibling() do
+      node = node:next_named_sibling()
+      kind = node:type()
+    end
+    if kind == "function_item" and rust_test_attribute(node) then
+      names, attribute = { text(field(node, "name")) }, rust_test_attribute(node)
+    elseif kind == "mod_item" and attribute then
+      table.insert(names, 1, text(field(node, "name")))
+    end
+  end)
+  if not attribute then
+    stop_with("The cursor is not in a test")
+  end
+  local test = names[#names]
+  local metadata = cargo_metadata(path)
+  local here = cargo_target(metadata, path)
+  if here.inside and here.target.src_path ~= path then
+    -- src/store/memory.rs and src/store/memory/mod.rs are both the module store::memory.
+    local modules = vim.split(here.inside:gsub("%.rs$", ""):gsub("/mod$", ""), "/")
+    names = vim.list_extend(modules, names)
+  end
+  local args = { table.concat(names, "::"), "--nocapture" }
+  -- Other macros turn one function into several tests and add to the name.
+  if attribute:match("[^:]+$") == "test" then
+    table.insert(args, "--exact")
+  end
+  local dir = vim.fs.dirname(here.package.manifest_path)
+  local build = { "test", "--no-run", "--manifest-path", here.package.manifest_path, unpack(cargo_flag(here.target)) }
+  return {
+    name = "Test: " .. test,
+    type = "lldb",
+    request = "launch",
+    cargo = { args = build },
+    args = args,
+    -- As `cargo test` does it.
+    cwd = dir,
+    env = { CARGO_MANIFEST_DIR = dir },
+  }
+end
+
+function rust.attach()
+  return {
+    {
+      label = "Process",
+      process = maybe_compiled,
+      config = function(pid)
+        local root = project_root(vim.api.nvim_buf_get_name(0), { "Cargo.lock", "Cargo.toml" })
+        return { name = "Rust: process " .. pid, type = "lldb", request = "attach", pid = pid, cwd = root }
+      end,
+    },
+  }
+end
+
+local build, build_output
+
+local function show_build_output(lines)
+  if build_output and vim.api.nvim_buf_is_valid(build_output) then
+    vim.api.nvim_buf_delete(build_output, { force = true })
+  end
+  build_output = nil
+  if lines then
+    vim.cmd("botright 15new")
+    build_output = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(build_output, 0, -1, false, lines)
+    vim.bo.buftype, vim.bo.bufhidden, vim.bo.modifiable = "nofile", "wipe", false
+    vim.keymap.set("n", "q", "<cmd>close<CR>", { buffer = build_output, desc = "Close" })
+  end
+end
+
+-- Runs Cargo and returns the programs it built, or nothing after showing why it failed.
+local function cargo_build(cargo, cwd)
+  local cmd = vim.list_extend({ "cargo" }, cargo.args)
+  local separator = vim.iter(ipairs(cmd)):find(function(_, arg)
+    return arg == "--"
+  end)
+  table.insert(cmd, separator or #cmd + 1, "--message-format=json")
+  if build then
+    vim.notify("Cargo is still building; <leader>dq stops it", WARN)
+    return
+  end
+  vim.api.nvim_echo({ { "Building: cargo " .. table.concat(cargo.args, " ") } }, false, {})
+  local result = await(function(answer)
+    build = vim.system(cmd, { cwd = cargo.cwd or cwd, env = cargo.env, text = true }, answer)
+  end)
+  build = nil
+  vim.api.nvim_echo({ { "" } }, false, {})
+  show_build_output()
+  if result.signal ~= 0 then
+    return
+  end
+
+  local programs, errors = {}, {}
+  local filter, testing = cargo.filter or {}, vim.tbl_contains(cargo.args, "test")
+  for line in result.stdout:gmatch("[^\n]+") do
+    local ok, item = pcall(vim.json.decode, line, { luanil = { object = true } })
+    if ok and item.reason == "compiler-message" and item.message.level:match("^error") then
+      vim.list_extend(errors, vim.split(vim.trim(item.message.rendered), "\n"))
+      table.insert(errors, "")
+    elseif
+      ok
+      and item.executable
+      and item.profile.test == testing
+      and (not filter.name or filter.name == item.target.name)
+      and (not filter.kind or vim.tbl_contains(item.target.kind, filter.kind))
+    then
+      table.insert(programs, { name = item.target.name, path = item.executable })
+    end
+  end
+  if result.code ~= 0 then
+    -- Without an error in the code, the reason is in what Cargo itself says.
+    show_build_output(#errors > 0 and errors or vim.split(vim.trim(result.stderr), "\n"))
+    vim.notify("The build failed; q closes the errors", WARN)
+    return
+  elseif #programs == 0 then
+    vim.notify("Cargo built no program to debug", WARN)
+  end
+  return programs
+end
+
+-- "cargo" in a configuration says how to build the program, like CodeLLDB has it for VS Code.
+local function prepare_rust(config)
+  if config.type ~= "lldb" then
+    return config
+  end
+  config = vim.tbl_extend("keep", config, {
+    sourceLanguages = { "rust" },
+    -- The prompt takes expressions, as in the other languages, and not LLDB commands.
+    _adapterSettings = { consoleMode = "evaluate" },
+  })
+  -- Rust's own summary of a Vec is only its size. Without it, CodeLLDB lists the elements.
+  config.preRunCommands = vim.list_extend({
+    'type summary delete --category Rust "^(alloc::([a-z_]+::)+)Vec<.+>$"',
+    -- CodeLLDB's own list of what to step over, and what every .await goes through.
+    "settings set target.process.thread.step-avoid-regexp ^<?(std|core|alloc)::|IntoFuture>::into_future",
+  }, config.preRunCommands or {})
+  -- Output belongs in the panel, not in a terminal of its own.
+  config.terminal, config.console = "console", nil
+  if config.cargo and config.cargo ~= require("dap").ABORT then
+    local cargo = vim.islist(config.cargo) and { args = config.cargo } or config.cargo
+    local programs = cargo_build(cargo, config.cwd)
+    local program = programs and pick(programs, "Program")
+    config.cargo, config.program = nil, program and program.path or require("dap").ABORT
+  end
+  return config
 end
 
 -- --- JavaScript and TypeScript -----------------------------------------------
@@ -410,6 +701,7 @@ end
 local languages = {
   python = python,
   go = go,
+  rust = rust,
   javascript = js,
   javascriptreact = js,
   typescript = js,
@@ -701,6 +993,8 @@ M.stop = guarded(function()
   local session = root_session()
   if session then
     end_session(session)
+  elseif build then
+    build:kill("sigterm")
   end
   require("dapui").close()
 end)
@@ -787,6 +1081,15 @@ function M.setup()
     })
   end
 
+  dap.adapters.lldb = function(callback, config)
+    callback({
+      type = "executable",
+      command = paths.codelldb,
+      -- CodeLLDB asks rustc how to show values, and a project can have a toolchain of its own.
+      options = { cwd = config.cwd },
+    })
+  end
+
   require("dap-go").setup({ delve = { path = paths.delve } })
   local launch = dap.adapters.go
   dap.adapters.go = function(callback, config)
@@ -803,6 +1106,22 @@ function M.setup()
     port = "${port}",
     executable = { command = paths.node, args = { paths.js_debug, "${port}", "127.0.0.1" } },
   }
+
+  -- A panic stops inside the standard library. The line that caused it says more.
+  dap.listeners.before.stackTrace.portable = function(session, _, response)
+    local frames = response and session.config.type == "lldb" and response.stackFrames or {}
+    if not frames[1] or not frames[1].name:find("rust_panic", 1, true) then
+      return
+    end
+    for index, frame in ipairs(frames) do
+      local path = frame.source and frame.source.path
+      local library = path and (path:find("/rustlib/src/", 1, true) or path:find("/registry/src/", 1, true))
+      if path and not library and vim.uv.fs_stat(path) then
+        response.stackFrames = vim.list_slice(frames, index)
+        return
+      end
+    end
+  end
 
   -- The sign of a breakpoint says whether it works, which is worth knowing before sending a request.
   local breakpoints = require("dap.breakpoints")
@@ -842,6 +1161,10 @@ function M.setup()
   local Session = require("dap.session")
   local request = Session.request
   function Session:request(command, arguments, on_result)
+    -- CodeLLDB reads a name like `note` as "not e". Its other evaluator, /nat, does not.
+    if command == "evaluate" and self.config.type == "lldb" and arguments.expression:match("^not[%w_]") then
+      arguments = vim.tbl_extend("force", arguments, { expression = "/nat " .. arguments.expression })
+    end
     if command ~= "variables" or self.config.type ~= "python" or self.stopped_thread_id then
       return request(self, command, arguments, on_result)
     elseif not on_result then
@@ -862,7 +1185,9 @@ function M.setup()
   end
 
   dap.providers.configs = { portable = configurations }
-  dap.listeners.on_config.portable = add_env_files
+  dap.listeners.on_config.portable = function(config)
+    return prepare_rust(add_env_files(config))
+  end
   dap.defaults.fallback.switchbuf = show_source
 
   dap.listeners.after.event_initialized.portable = function()

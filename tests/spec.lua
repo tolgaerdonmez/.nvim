@@ -17,6 +17,8 @@ local highlighting = {
     { "src/Badge.tsx", "span", "tag" },
     { "src/Badge.tsx", "return", "keyword" },
     { "tsconfig.json", "true", "boolean" },
+    -- SQL inside a string: the part of the syntax that comes from another language.
+    { "src/report.ts", "SELECT", "keyword" },
   },
   javascript = {
     { "src/cart.js", "computeTotal", "function" },
@@ -29,6 +31,13 @@ local highlighting = {
     { "store/store.go", '"key not found"', "string" },
     { "store/store.go", "error)", "type" },
     { "go.mod", "module", "keyword" },
+  },
+  rust = {
+    { "src/store.rs", "trait", "keyword" },
+    { "src/store.rs", "Store {", "type" },
+    { "src/store.rs", "open_default", "function" },
+    { "src/store.rs", '"greeting"', "string" },
+    { "Cargo.toml", '"store"', "string" },
   },
   sql = {
     { "report.sql", "SELECT", "keyword" },
@@ -52,10 +61,17 @@ local highlighting = {
     { "Dockerfile", "FROM", "keyword" },
     { "page.html", "body", "tag" },
     { "style.css", "color", "property" },
+    { "Makefile", "build", "function" },
+    { "orders.proto", "message", "keyword" },
+    { "main.tf", "upper", "function" },
+    { "job.hcl", "true", "boolean" },
+    { "change.diff", "+port", "diff.plus" },
+    { "COMMIT_EDITMSG", "Change", "markup" },
+    { "schema.graphql", "type", "keyword" },
   },
 }
 
-for _, dir in ipairs({ "typescript", "javascript", "go", "sql", "python", "misc" }) do
+for _, dir in ipairs({ "typescript", "javascript", "go", "rust", "sql", "python", "misc" }) do
   start(dir)
   for _, case in ipairs(highlighting[dir]) do
     local path, text, capture = unpack(case)
@@ -154,6 +170,25 @@ local projects = {
     },
     type_definition = { { "main.go", "s.Lookup" }, { "store/store.go", "type Store" } },
     hover = "ErrNotFound is returned when a key has no value",
+  },
+  {
+    dir = "rust",
+    server = "rust_analyzer",
+    file_query = "main",
+    use = { "src/main.rs", "open_default()" },
+    definition = { "src/store.rs", "pub fn open_default" },
+    others = { { "src/main.rs", "open_default" } },
+    word = "open_default",
+    grep = { "no greeting", { "src/main.rs", "no greeting" } },
+    symbols = { "Store", "lookup", "open_default" },
+    pick = { "open_default", { "src/store.rs", "pub fn open_default" } },
+    project_symbol = { "FileStore", "src/main.rs", { "src/file.rs", "pub struct FileStore" } },
+    implementations = {
+      { "src/store.rs", "Store {" },
+      { { "src/file.rs", "impl Store" }, { "src/memory.rs", "impl Store" } },
+    },
+    type_definition = { { "src/main.rs", "store.lookup" }, { "src/store.rs", "pub trait Store" } },
+    hover = "The store used when nothing is configured",
   },
   {
     dir = "python",
@@ -297,6 +332,7 @@ for _, project in ipairs(projects) do
 
   test(named("<leader>fm lists functions and classes"), function()
     go_to(dir, project.definition[1], project.definition[2])
+    wait_for_server(project.server)
     keys("<Space>fm")
     wait("functions and classes", function()
       return #(picker().items or {}) > 0
@@ -371,6 +407,59 @@ test("a long message does not stop at a prompt", function()
     return lua("return vim.api.nvim_get_current_line()") == "x"
   end)
   assert(stop():find("second line", 1, true), "the full text is not in :messages")
+end)
+
+start("rust", { "src/store.rs" })
+test("rust: the standard library can be read like the project", function()
+  wait_for_server("rust_analyzer")
+  go_to("rust", "src/main.rs", "String::from")
+  wait_for_server("rust_analyzer")
+  keys("gD")
+  wait("the source of String", function()
+    return position().path:find("/library/alloc/src/string.rs", 1, true)
+  end)
+  wait_for_server("rust_analyzer")
+  keys("K")
+  wait("the hover window", function()
+    return screen():find("pub struct String", 1, true)
+  end)
+  local messages = stop()
+  assert(messages == "", messages)
+end)
+
+-- Rust comes from the machine, so all or a part of it can be missing.
+local fallback = vim.fs.normalize(arg[1] .. "/../../share/nvim-portable/tools/fallback")
+local real = vim.fn.exepath("rustc")
+
+test("rust: without cargo one message says so", function()
+  assert(vim.uv.fs_rename(fallback, fallback .. "-away"))
+  start("rust", { "src/main.rs" }, { PATH = "/usr/bin:/bin" })
+  assert(vim.uv.fs_rename(fallback .. "-away", fallback))
+  lua("vim.cmd.edit('src/store.rs')")
+  wait("highlighting", function()
+    return lua("return vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] ~= nil")
+  end)
+  local messages = stop()
+  assert(messages == "Rust navigation is off: the 'cargo' command is not in PATH", messages)
+end)
+
+test("rust: without rust-src one message says so, the project still works", function()
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({
+    "#!/bin/sh",
+    '[ "$*" = "--print sysroot" ] && exec echo ' .. dir,
+    "exec " .. real .. ' "$@"',
+  }, dir .. "/rustc")
+  vim.uv.fs_chmod(dir .. "/rustc", 493)
+  start("rust", { "src/main.rs" }, { PATH = dir .. ":" .. vim.env.PATH })
+  -- Not something inside println!, which is itself a part of the standard library.
+  go_to("rust", "src/main.rs", "lookup")
+  wait_for_server("rust_analyzer")
+  keys("gD")
+  expect_position(at("rust", "src/store.rs", "fn lookup"))
+  local messages = stop()
+  assert(messages:find("^[^\n]*Run 'rustup component add rust%-src'$"), messages)
 end)
 
 -- Everything that does not depend on the language.

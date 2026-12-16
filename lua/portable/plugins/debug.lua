@@ -30,7 +30,7 @@ return {
   keys = {
     key("<leader>db", call("dap", "toggle_breakpoint"), "Toggle breakpoint"),
     key("<leader>dB", condition, "Conditional breakpoint"),
-    key("<leader>dr", call("portable.debug", "file"), "Debug this file / package main"),
+    key("<leader>dr", call("portable.debug", "file"), "Debug this file / package main / binary"),
     key("<leader>dpr", call("portable.debug", "test"), "Debug test under cursor"),
     key("<leader>dA", call("portable.debug", "attach"), "Attach to running program"),
     key("<leader>da", call("portable.debug", "pick_launch_json"), "Run from launch.json"),
